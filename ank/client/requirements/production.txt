@@ -1,4 +1,0 @@
-httpx
-typer
-pynacl
-blake3

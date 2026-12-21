@@ -1,9 +1,0 @@
-fastapi
-uvicorn
-pydantic
-blake3
-httpx
-databases
-orm
-alembic
-pynacl
