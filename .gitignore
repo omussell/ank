@@ -150,3 +150,10 @@ cython_debug/
 # Mkdocs documentation
 site
 
+# Go binaries
+bin/
+
+# Local run state and databases
+run/
+*.db
+
