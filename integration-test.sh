@@ -42,22 +42,23 @@ done
 
 MSG_AB="ab-$(date +%s)-$$"
 MSG_BA="ba-$(date +%s)-$$"
+ALICE_CFG="$SANDBOX/alice.json"
+BOB_CFG="$SANDBOX/bob.json"
 
-"$ANK" register alice@company1.com >/dev/null
-"$ANK" register bob@company2.org >/dev/null
-check "register alice and bob" "bob@company2.org" "$("$ANK" whoami)"
+"$ANK" -config "$ALICE_CFG" register alice@company1.com >/dev/null
+"$ANK" -config "$BOB_CFG" register bob@company2.org >/dev/null
+check "register alice and bob" "bob@company2.org" "$("$ANK" -config "$BOB_CFG" whoami)"
 
-"$ANK" register alice@company1.com >/dev/null
-"$ANK" send --to bob@company2.org --message "$MSG_AB" >/dev/null
-out=$("$ANK" register bob@company2.org >/dev/null && "$ANK" read)
+"$ANK" -config "$ALICE_CFG" send --to bob@company2.org --message "$MSG_AB" >/dev/null
+out=$("$ANK" -config "$BOB_CFG" read)
 check "alice -> bob delivered and verified" "alice@company1.com (verified): $MSG_AB" "$out"
 
-"$ANK" send --to alice@company1.com --message "$MSG_BA" >/dev/null
-out=$("$ANK" register alice@company1.com >/dev/null && "$ANK" read)
+"$ANK" -config "$BOB_CFG" send --to alice@company1.com --message "$MSG_BA" >/dev/null
+out=$("$ANK" -config "$ALICE_CFG" read)
 check "bob -> alice delivered and verified" "bob@company2.org (verified): $MSG_BA" "$out"
 
 set +e
-err=$("$ANK" send --to ghost@company1.com --message x 2>&1)
+err=$("$ANK" -config "$ALICE_CFG" send --to ghost@company1.com --message x 2>&1)
 set -e
 check "send to unregistered user rejected" "no public key for ghost@company1.com" "$err"
 

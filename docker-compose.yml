@@ -19,6 +19,9 @@ services:
     image: localhost/ank-kt:latest
     environment:
       ANK_ADDR: 0.0.0.0
+      ANK_DB: /data/kt.db
+    volumes:
+      - kt1-data:/data
     ports:
       - "8001:8001"
 
@@ -37,10 +40,15 @@ services:
     image: localhost/ank-kt:latest
     environment:
       ANK_ADDR: 0.0.0.0
+      ANK_DB: /data/kt.db
     command: ["9001"]
+    volumes:
+      - kt2-data:/data
     ports:
       - "9001:9001"
 
 volumes:
   ank1-data:
   ank2-data:
+  kt1-data:
+  kt2-data:

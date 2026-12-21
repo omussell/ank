@@ -47,6 +47,46 @@ func TestDecryptWithWrongKeyFails(t *testing.T) {
 	}
 }
 
+func TestSelectMessages(t *testing.T) {
+	messages := []messageRow{
+		{Ciphertext: "a", CreatedAt: "2026-12-19T10:00:00Z"},
+		{Ciphertext: "b", CreatedAt: "2026-12-20 10:00:00"},
+		{Ciphertext: "c", CreatedAt: "2026-12-21T10:00:00Z"},
+		{Ciphertext: "d", CreatedAt: "2026-12-22T10:00:00Z"},
+	}
+
+	latest, err := selectMessages(messages, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(latest) != 1 || latest[0].Ciphertext != "d" {
+		t.Fatalf("expected only latest, got %+v", latest)
+	}
+
+	inRange, err := selectMessages(messages, "2026-12-20,2026-12-21")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inRange) != 2 || inRange[0].Ciphertext != "b" || inRange[1].Ciphertext != "c" {
+		t.Fatalf("expected b and c, got %+v", inRange)
+	}
+
+	empty, err := selectMessages(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("expected no messages, got %+v", empty)
+	}
+
+	if _, err := selectMessages(messages, "2026-12-20"); err == nil {
+		t.Fatal("expected error for malformed range")
+	}
+	if _, err := selectMessages(messages, "nope,2026-12-21"); err == nil {
+		t.Fatal("expected error for bad start date")
+	}
+}
+
 func TestEnvelopeRoundtrip(t *testing.T) {
 	payload, err := json.Marshal(envelope{
 		From:      "alice@company1.com",

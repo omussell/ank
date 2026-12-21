@@ -8,6 +8,63 @@ This was/is an ambitious attempt to create a secure messaging service akin to Wh
 
 It would start small and be based on HTTP requests only so that a CLI/TUI/GUI could be created later.
 
+## How it works
+
+Each domain runs two services:
+
+- **ANK server** (sqlite): `users(email_hash)` and `messages(recipient_hash, ciphertext, created_at)`. No plaintext emails and no sender identity — only `blake3` hashes and ciphertext.
+- **Key transparency (KT) server** (sqlite): a `blake3(email) -> public_key` directory of X25519 public keys.
+
+The client (`ank` CLI) assumes one user per config file. By default it uses `~/.ank/config.json` (email address plus key material); a `-config PATH` flag selects a different config file, which is how multiple clients are run at the same time. Domain endpoints come from `~/.ank/domains.json`, mapping each domain to its `{server, kt}` URLs (a stand-in for the target DNS A records).
+
+All identifiers are `blake3(email)`. A message is a sealed envelope `{from, sender_pub, body}`, encrypted to the recipient's KT-published public key with an ephemeral X25519 key (nacl/box). On read, the recipient decrypts and compares the envelope's `sender_pub` against the sender domain's KT entry, printing `(verified)` or `(unverified)`. This proves the key is the one published, not private-key possession — there is no authentication or signing yet.
+
+## Example: alice@company1.com sends to bob@company2.org
+
+Start the stack (company1.com on :8000/:8001, company2.org on :9000/:9001):
+
+```bash
+podman-compose build
+podman-compose up -d
+```
+
+Point the client at it — `~/.ank/domains.json`:
+
+```json
+{
+  "company1.com": {"server": "http://localhost:8000", "kt": "http://localhost:8001"},
+  "company2.org": {"server": "http://localhost:9000", "kt": "http://localhost:9001"}
+}
+```
+
+Build the client, then register both users (one config file each) and send:
+
+```bash
+cd ank && go build -o bin/ank ./client && cd ..
+
+ank/bin/ank -config run/alice.json register alice@company1.com
+ank/bin/ank -config run/bob.json register bob@company2.org
+
+ank/bin/ank -config run/alice.json send --to bob@company2.org --message "hey bob"
+ank/bin/ank -config run/bob.json read
+```
+
+Output:
+
+```
+[2026-12-21T16:04:16Z] alice@company1.com (verified): hey bob
+```
+
+## Building
+
+- Go binaries (1.26+): `cd ank && go build ./...` — entry points are `./client`, `./server`, `./key_transparency`.
+- Containers: `podman-compose build` — builds `localhost/ank-server` and `localhost/ank-kt` once and reuses them across all four compose services.
+
+## Tests
+
+- Unit: `cd ank && go test ./...` (also `go vet ./...`).
+- Integration: with the stack running (`podman-compose up -d`), run `./integration-test.sh` — it registers users on both domains, sends in both directions, and checks delivery with `(verified)` plus rejection of unregistered recipients.
+
 ## Documentation
 
 <https://omussell.github.io/ank>
