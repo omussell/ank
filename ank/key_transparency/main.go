@@ -59,8 +59,12 @@ func main() {
 	if len(os.Args) > 1 {
 		port = os.Args[1]
 	}
-	fmt.Printf("ank key transparency listening on 127.0.0.1:%s\n", port)
-	if err := http.ListenAndServe("127.0.0.1:"+port, newMux()); err != nil {
+	addr := os.Getenv("ANK_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1"
+	}
+	fmt.Printf("ank key transparency listening on %s:%s\n", addr, port)
+	if err := http.ListenAndServe(addr+":"+port, newMux()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

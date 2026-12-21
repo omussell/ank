@@ -1,0 +1,46 @@
+services:
+  ank-company1:
+    build:
+      context: ./ank
+      dockerfile: server/Dockerfile
+    image: localhost/ank-server:latest
+    environment:
+      ANK_ADDR: 0.0.0.0
+      ANK_DB: /data/ank.db
+    volumes:
+      - ank1-data:/data
+    ports:
+      - "8000:8000"
+
+  kt-company1:
+    build:
+      context: ./ank
+      dockerfile: key_transparency/Dockerfile
+    image: localhost/ank-kt:latest
+    environment:
+      ANK_ADDR: 0.0.0.0
+    ports:
+      - "8001:8001"
+
+  ank-company2:
+    image: localhost/ank-server:latest
+    environment:
+      ANK_ADDR: 0.0.0.0
+      ANK_DB: /data/ank.db
+    command: ["9000"]
+    volumes:
+      - ank2-data:/data
+    ports:
+      - "9000:9000"
+
+  kt-company2:
+    image: localhost/ank-kt:latest
+    environment:
+      ANK_ADDR: 0.0.0.0
+    command: ["9001"]
+    ports:
+      - "9001:9001"
+
+volumes:
+  ank1-data:
+  ank2-data:

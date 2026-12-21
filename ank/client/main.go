@@ -66,12 +66,25 @@ func loadConfig() map[string]string {
 	return config
 }
 
-func loadKeys() map[string]string {
-	var keys map[string]string
-	if err := readJSONFile(filepath.Join(ankDir, "keys.json"), &keys); err != nil || keys["private_key"] == "" || keys["public_key"] == "" {
-		fail("no keys found, run: ank register")
+type keyPair struct {
+	PrivateKey string `json:"private_key"`
+	PublicKey  string `json:"public_key"`
+}
+
+func loadKeys() map[string]keyPair {
+	var keys map[string]keyPair
+	if err := readJSONFile(filepath.Join(ankDir, "keys.json"), &keys); err != nil {
+		return map[string]keyPair{}
 	}
 	return keys
+}
+
+func loadKey(email string) keyPair {
+	kp, ok := loadKeys()[email]
+	if !ok || kp.PrivateKey == "" || kp.PublicKey == "" {
+		fail("no keys for %s, run: ank register", email)
+	}
+	return kp
 }
 
 func loadDomains() map[string]domainConfig {
@@ -184,20 +197,25 @@ func cmdRegister(args []string) {
 	server := endpoint(domains, ank.DomainOf(email), "server")
 	kt := endpoint(domains, ank.DomainOf(email), "kt")
 
-	publicKey, privateKey, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		fail("key generation failed: %v", err)
+	keys := loadKeys()
+	kp, ok := keys[email]
+	if !ok {
+		publicKey, privateKey, err := box.GenerateKey(rand.Reader)
+		if err != nil {
+			fail("key generation failed: %v", err)
+		}
+		kp = keyPair{
+			PrivateKey: base64.StdEncoding.EncodeToString(privateKey[:]),
+			PublicKey:  base64.StdEncoding.EncodeToString(publicKey[:]),
+		}
+		keys[email] = kp
 	}
-	publicKeyB64 := base64.StdEncoding.EncodeToString(publicKey[:])
-	privateKeyB64 := base64.StdEncoding.EncodeToString(privateKey[:])
+	publicKeyB64 := kp.PublicKey
 
 	if err := os.MkdirAll(ankDir, 0o755); err != nil {
 		fail("%v", err)
 	}
-	writeFile(filepath.Join(ankDir, "keys.json"), map[string]string{
-		"private_key": privateKeyB64,
-		"public_key":  publicKeyB64,
-	})
+	writeFile(filepath.Join(ankDir, "keys.json"), keys)
 	writeFile(filepath.Join(ankDir, "config.json"), map[string]string{"email": email})
 
 	response, err := postJSON(kt+"/keys", map[string]string{"email": email, "public_key": publicKeyB64})
@@ -230,7 +248,7 @@ func cmdSend(args []string) {
 		fail("usage: ank send --to EMAIL --message MSG")
 	}
 	config := loadConfig()
-	keys := loadKeys()
+	senderKey := loadKey(config["email"])
 	domains := loadDomains()
 	toDomain := ank.DomainOf(*to)
 	server := endpoint(domains, toDomain, "server")
@@ -242,7 +260,7 @@ func cmdSend(args []string) {
 
 	payload, err := json.Marshal(envelope{
 		From:      config["email"],
-		SenderPub: keys["public_key"],
+		SenderPub: senderKey.PublicKey,
 		Body:      *message,
 	})
 	if err != nil {
@@ -268,7 +286,7 @@ func cmdSend(args []string) {
 
 func cmdRead() {
 	config := loadConfig()
-	keys := loadKeys()
+	myKey := loadKey(config["email"])
 	domains := loadDomains()
 	server := endpoint(domains, ank.DomainOf(config["email"]), "server")
 
@@ -285,7 +303,7 @@ func cmdRead() {
 		fmt.Println("no messages")
 		return
 	}
-	privateKeyB64 := keys["private_key"]
+	privateKeyB64 := myKey.PrivateKey
 	for _, m := range messages {
 		plaintext, err := decrypt(privateKeyB64, m.Ciphertext)
 		if err != nil {
