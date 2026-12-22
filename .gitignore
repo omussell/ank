@@ -157,3 +157,7 @@ bin/
 run/
 *.db
 
+# Tooling
+.zvec-grep/
+opencode.json
+
