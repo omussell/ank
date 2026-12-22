@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"testing"
 
+	"golang.org/x/crypto/ed25519"
 	"golang.org/x/crypto/nacl/box"
+
+	"ank/internal/ank"
 )
 
 func TestEncryptDecryptRoundtrip(t *testing.T) {
@@ -84,6 +87,40 @@ func TestSelectMessages(t *testing.T) {
 	}
 	if _, err := selectMessages(messages, "nope,2026-12-21"); err == nil {
 		t.Fatal("expected error for bad start date")
+	}
+}
+
+func TestVerifyKTSignature(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := keyEntry{
+		EmailHash: "abc123",
+		PublicKey: "cHVibGlr",
+		IssuedAt:  "2026-12-21T16:39:39Z",
+	}
+	stmt, err := json.Marshal(ank.KeyStatement{EmailHash: entry.EmailHash, PublicKey: entry.PublicKey, IssuedAt: entry.IssuedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, stmt))
+	pin := base64.StdEncoding.EncodeToString(pub)
+
+	if !verifyKTSignature(pin, entry) {
+		t.Fatal("valid signature rejected")
+	}
+	tampered := entry
+	tampered.PublicKey = "dGFtcGVyZWQ="
+	if verifyKTSignature(pin, tampered) {
+		t.Fatal("tampered entry accepted")
+	}
+	other, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verifyKTSignature(base64.StdEncoding.EncodeToString(other), entry) {
+		t.Fatal("entry accepted under wrong pinned key")
 	}
 }
 

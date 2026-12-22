@@ -1,18 +1,27 @@
 package main
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"time"
+
+	"golang.org/x/crypto/ed25519"
 
 	_ "modernc.org/sqlite"
 
 	"ank/internal/ank"
 )
 
-var db *sql.DB
+var (
+	db          *sql.DB
+	signingPub  ed25519.PublicKey
+	signingPriv ed25519.PrivateKey
+)
 
 type keyRegistration struct {
 	Email     string `json:"email"`
@@ -30,10 +39,69 @@ func openDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.Exec("CREATE TABLE IF NOT EXISTS keys (email_hash TEXT PRIMARY KEY, public_key TEXT NOT NULL)"); err != nil {
+	for _, stmt := range []string{
+		"CREATE TABLE IF NOT EXISTS keys (email_hash TEXT PRIMARY KEY, public_key TEXT NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS signing_key (id INTEGER PRIMARY KEY CHECK (id = 1), public_key TEXT NOT NULL, private_key TEXT NOT NULL)",
+	} {
+		if _, err := conn.Exec(stmt); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := conn.Query("SELECT name FROM pragma_table_info('keys')")
+	if err != nil {
 		return nil, err
 	}
+	columns := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		columns[name] = true
+	}
+	rows.Close()
+	for _, column := range []string{"signature", "issued_at"} {
+		if !columns[column] {
+			if _, err := conn.Exec("ALTER TABLE keys ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var pubB64, privB64 string
+	err = conn.QueryRow("SELECT public_key, private_key FROM signing_key WHERE id = 1").Scan(&pubB64, &privB64)
+	if err == sql.ErrNoRows {
+		pub, priv, genErr := ed25519.GenerateKey(rand.Reader)
+		if genErr != nil {
+			return nil, genErr
+		}
+		pubB64 = base64.StdEncoding.EncodeToString(pub[:])
+		privB64 = base64.StdEncoding.EncodeToString(priv[:])
+		if _, err := conn.Exec("INSERT INTO signing_key (id, public_key, private_key) VALUES (1, ?, ?)", pubB64, privB64); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	pub, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("invalid stored signing public key")
+	}
+	priv, err := base64.StdEncoding.DecodeString(privB64)
+	if err != nil || len(priv) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("invalid stored signing private key")
+	}
+	signingPub = ed25519.PublicKey(pub)
+	signingPriv = ed25519.PrivateKey(priv)
 	return conn, nil
+}
+
+func signStatement(digest, publicKeyB64, issuedAt string) string {
+	stmt, err := json.Marshal(ank.KeyStatement{EmailHash: digest, PublicKey: publicKeyB64, IssuedAt: issuedAt})
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(signingPriv, stmt))
 }
 
 func newMux() *http.ServeMux {
@@ -45,9 +113,11 @@ func newMux() *http.ServeMux {
 			return
 		}
 		digest := ank.EmailHash(reg.Email)
+		issuedAt := time.Now().UTC().Format(time.RFC3339)
+		signature := signStatement(digest, reg.PublicKey, issuedAt)
 		if _, err := db.Exec(
-			"INSERT INTO keys (email_hash, public_key) VALUES (?, ?) ON CONFLICT(email_hash) DO UPDATE SET public_key = excluded.public_key",
-			digest, reg.PublicKey,
+			"INSERT INTO keys (email_hash, public_key, signature, issued_at) VALUES (?, ?, ?, ?) ON CONFLICT(email_hash) DO UPDATE SET public_key = excluded.public_key, signature = excluded.signature, issued_at = excluded.issued_at",
+			digest, reg.PublicKey, signature, issuedAt,
 		); err != nil {
 			writeJSON(w, 500, map[string]string{"detail": "database error"})
 			return
@@ -56,12 +126,15 @@ func newMux() *http.ServeMux {
 	})
 	mux.HandleFunc("GET /keys/{digest}", func(w http.ResponseWriter, r *http.Request) {
 		digest := r.PathValue("digest")
-		var publicKey string
-		if err := db.QueryRow("SELECT public_key FROM keys WHERE email_hash = ?", digest).Scan(&publicKey); err != nil {
+		var publicKey, signature, issuedAt string
+		if err := db.QueryRow("SELECT public_key, signature, issued_at FROM keys WHERE email_hash = ?", digest).Scan(&publicKey, &signature, &issuedAt); err != nil {
 			writeJSON(w, 404, map[string]string{"detail": "unknown key"})
 			return
 		}
-		writeJSON(w, 200, map[string]string{"email_hash": digest, "public_key": publicKey})
+		writeJSON(w, 200, map[string]string{"email_hash": digest, "public_key": publicKey, "signature": signature, "issued_at": issuedAt})
+	})
+	mux.HandleFunc("GET /key", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"public_key": base64.StdEncoding.EncodeToString(signingPub)})
 	})
 	return mux
 }

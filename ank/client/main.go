@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ed25519"
 	"golang.org/x/crypto/nacl/box"
 
 	"ank/internal/ank"
@@ -22,8 +22,16 @@ import (
 var ankDir = filepath.Join(os.Getenv("HOME"), ".ank")
 
 type domainConfig struct {
-	Server string `json:"server"`
-	KT     string `json:"kt"`
+	Server      string `json:"server"`
+	KT          string `json:"kt"`
+	KTPublicKey string `json:"kt_public_key,omitempty"`
+}
+
+type keyEntry struct {
+	EmailHash string `json:"email_hash"`
+	PublicKey string `json:"public_key"`
+	Signature string `json:"signature"`
+	IssuedAt  string `json:"issued_at"`
 }
 
 type envelope struct {
@@ -157,22 +165,44 @@ func postJSON(url string, body any) (*http.Response, error) {
 	return http.Post(url, "application/json", bytes.NewReader(data))
 }
 
-func lookupKey(ktURL, email string) (string, bool) {
+func lookupKey(ktURL, email string) (keyEntry, bool) {
 	response, err := http.Get(fmt.Sprintf("%s/keys/%s", ktURL, ank.EmailHash(email)))
 	if err != nil {
 		fail("KT unreachable: %v", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return "", false
+		return keyEntry{}, false
 	}
-	var body struct {
-		PublicKey string `json:"public_key"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+	var entry keyEntry
+	if err := json.NewDecoder(response.Body).Decode(&entry); err != nil {
 		fail("bad KT response: %v", err)
 	}
-	return body.PublicKey, true
+	return entry, true
+}
+
+func pinnedKTPublicKey(domains map[string]domainConfig, domain string) string {
+	entry, ok := domains[domain]
+	if !ok {
+		return ""
+	}
+	return entry.KTPublicKey
+}
+
+func verifyKTSignature(pinB64 string, entry keyEntry) bool {
+	pin, err := base64.StdEncoding.DecodeString(pinB64)
+	if err != nil || len(pin) != ed25519.PublicKeySize {
+		return false
+	}
+	stmt, err := json.Marshal(ank.KeyStatement{EmailHash: entry.EmailHash, PublicKey: entry.PublicKey, IssuedAt: entry.IssuedAt})
+	if err != nil {
+		return false
+	}
+	signature, err := base64.StdEncoding.DecodeString(entry.Signature)
+	if err != nil {
+		return false
+	}
+	return ed25519.Verify(ed25519.PublicKey(pin), stmt, signature)
 }
 
 func cmdRegister(args []string) {
@@ -242,7 +272,7 @@ func cmdSend(args []string) {
 	toDomain := ank.DomainOf(*to)
 	server := endpoint(domains, toDomain, "server")
 
-	recipientKey, found := lookupKey(endpoint(domains, toDomain, "kt"), *to)
+	recipient, found := lookupKey(endpoint(domains, toDomain, "kt"), *to)
 	if !found {
 		fail("no public key for %s", *to)
 	}
@@ -255,7 +285,7 @@ func cmdSend(args []string) {
 	if err != nil {
 		fail("%v", err)
 	}
-	ciphertext, err := encryptTo(recipientKey, string(payload))
+	ciphertext, err := encryptTo(recipient.PublicKey, string(payload))
 	if err != nil {
 		fail("encryption failed: %v", err)
 	}
@@ -348,8 +378,8 @@ func cmdRead(args []string) {
 		}
 		status := "unverified"
 		if ktURL, ok := domainEndpoint(domains, ank.DomainOf(env.From), "kt"); ok {
-			if published, found := lookupKey(ktURL, env.From); found {
-				if subtle.ConstantTimeCompare([]byte(published), []byte(env.SenderPub)) == 1 {
+			if entry, found := lookupKey(ktURL, env.From); found && entry.EmailHash == ank.EmailHash(env.From) && entry.PublicKey == env.SenderPub {
+				if pin := pinnedKTPublicKey(domains, ank.DomainOf(env.From)); pin == "" || verifyKTSignature(pin, entry) {
 					status = "verified"
 				}
 			}

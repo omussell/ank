@@ -7,6 +7,12 @@ import (
 	"lukechampine.com/blake3"
 )
 
+type KeyStatement struct {
+	EmailHash string `json:"email_hash"`
+	PublicKey string `json:"public_key"`
+	IssuedAt  string `json:"issued_at"`
+}
+
 func Sum(data []byte) string {
 	h := blake3.New(32, nil)
 	h.Write(data)
