@@ -13,16 +13,16 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
         rel="stylesheet">
 
-    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798126532"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798126532"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798123756" media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798126532" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798126532"
         media="screen" />
 
     <script>
-        var DOCTAVE_TIMESTAMP = "1798123756";
+        var DOCTAVE_TIMESTAMP = "1798126532";
         var BASE_PATH = "/ank/";
         var color = localStorage.getItem('doctave-color')
 
@@ -90,6 +90,7 @@
             <div class='doctave-content'>
                 <h1 id="ank-server">ANK server</h1>
 <p>Stores users and encrypted messages. It never sees plaintext or sender identity: users are <code>blake3(email)</code> hashes and messages are opaque ciphertext blobs.</p>
+<p>In the deployed stack each company's ANK server sits behind NGINX and its own <a href="https://www.authelia.com/">Authelia</a> instance (forward auth): mailbox reads and registration require an authenticated session, while <code>POST /messages</code> (inbound delivery) stays open. The server additionally scopes mailbox reads to the authenticated identity — see <code>GET /messages/{hash}</code> below.</p>
 <h2 id="running">Running</h2>
 <pre><code class="language-bash">cd ank &amp;&amp; go build -o bin/ank-server ./server
 bin/ank-server [PORT]
@@ -117,6 +118,7 @@ bin/ank-server [PORT]
 <pre><code class="language-json">[{&quot;ciphertext&quot;: &quot;&lt;base64&gt;&quot;, &quot;created_at&quot;: &quot;...&quot;}]
 </code></pre>
 <p>Returns an empty array if there are none.</p>
+<p>Reads are scoped to the authenticated identity: the request must carry a <code>Remote-Email</code> header (injected by NGINX from Authelia when behind the proxy; the CLI sends it itself when talking to the direct port). <code>401</code> if the header is missing, <code>403</code> if <code>blake3(Remote-Email)</code> does not match <code>{hash}</code> — users on the same server cannot read each other's mailboxes.</p>
             </div>
             <div class='sidebar-right'>
                 <div class='page-nav' id='page-nav'>
@@ -162,11 +164,11 @@ bin/ank-server [PORT]
             </div>
         </div>
     </div>
-    <script type="text/javascript" src="/ank/assets/katex.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/prism.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798123756"></script>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798126532"></script>
 
     <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
 

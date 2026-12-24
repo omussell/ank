@@ -2,6 +2,8 @@
 
 Stores users and encrypted messages. It never sees plaintext or sender identity: users are `blake3(email)` hashes and messages are opaque ciphertext blobs.
 
+In the deployed stack each company's ANK server sits behind NGINX and its own [Authelia](https://www.authelia.com/) instance (forward auth): mailbox reads and registration require an authenticated session, while `POST /messages` (inbound delivery) stays open. The server additionally scopes mailbox reads to the authenticated identity — see `GET /messages/{hash}` below.
+
 ## Running
 
 ```bash
@@ -48,3 +50,5 @@ List messages for a recipient in insertion order:
 ```
 
 Returns an empty array if there are none.
+
+Reads are scoped to the authenticated identity: the request must carry a `Remote-Email` header (injected by NGINX from Authelia when behind the proxy; the CLI sends it itself when talking to the direct port). `401` if the header is missing, `403` if `blake3(Remote-Email)` does not match `{hash}` — users on the same server cannot read each other's mailboxes.

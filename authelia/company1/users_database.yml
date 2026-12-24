@@ -13,4 +13,5 @@ users:
     displayname: 'Eve'
     password: '$argon2id$v=19$m=65536,t=3,p=4$ZxdY9LkbHFFAfuZVisrT0A$F0+0tWjbee9Nx24J7/3uo0WqRiE+J/2cxv5UjXsdpFg'
     email: 'eve@company1.com'
-    groups: []
+    groups:
+      - 'company1-users'

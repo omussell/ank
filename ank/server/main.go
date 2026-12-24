@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 
+	"ank/internal/ank"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -103,6 +105,15 @@ func newMux() *http.ServeMux {
 	})
 	mux.HandleFunc("GET /messages/{hash}", func(w http.ResponseWriter, r *http.Request) {
 		hash := r.PathValue("hash")
+		email := r.Header.Get("Remote-Email")
+		if email == "" {
+			writeJSON(w, 401, map[string]string{"detail": "missing identity"})
+			return
+		}
+		if ank.EmailHash(email) != hash {
+			writeJSON(w, 403, map[string]string{"detail": "forbidden"})
+			return
+		}
 		rows, err := db.Query(
 			"SELECT ciphertext, created_at FROM messages WHERE recipient_hash = ? ORDER BY id",
 			hash,

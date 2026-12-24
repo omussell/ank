@@ -2,97 +2,82 @@
 title: Home
 ---
 
-For initial version, should be purely plain text messages. We are going to be storing them inside a database so will need to be small amount of text.
-No formatting, no attachments, no hypertext or images.
-Can have links, but it will be plaintext.
-Should use sqlite mainly
-Postgres is future option but shouldnt necessarily be needed anyway, sqlite can cope.
+
+Ank, named after ankylosaurus, armoured dinosaur
+
+End-to-end encrypted messaging
+
+This was/is an ambitious attempt to create a secure messaging service akin to Whatsapp. It intends to use ideas like DANE for storing PKI certificates and takes ideas from Certificate Transparency and applies them to user keys.
+
+It would start small and be based on HTTP requests only so that a CLI/TUI/GUI could be created later.
+
+## How it works
+
+Each domain runs two services:
+
+- **ANK server** (sqlite): `users(email_hash)` and `messages(recipient_hash, ciphertext, created_at)`. No plaintext emails and no sender identity — only `blake3` hashes and ciphertext.
+- **Key transparency (KT) server** (sqlite): a `blake3(email) -> public_key` directory of X25519 public keys.
+
+The client (`ank` CLI) assumes one user per config file. By default it uses `~/.ank/config.json` (email address plus key material); a `-config PATH` flag selects a different config file, which is how multiple clients are run at the same time. Domain endpoints come from `~/.ank/domains.json`, mapping each domain to its `{server, kt}` URLs (a stand-in for the target DNS A records).
+
+All identifiers are `blake3(email)`. A message is a sealed envelope `{from, sender_pub, body}`, encrypted to the recipient's KT-published public key with an ephemeral X25519 key (nacl/box). On read, the recipient decrypts and compares the envelope's `sender_pub` against the sender domain's KT entry, printing `(verified)` or `(unverified)`. This proves the key is the one published, not private-key possession — there is no authentication or signing yet.
+
+## Example: alice@company1.com sends to bob@company2.org
+
+Start the stack (company1.com on :8000/:8001, company2.org on :9000/:9001):
+
+```bash
+podman-compose build
+podman-compose up -d
+```
+
+Point the client at it — `~/.ank/domains.json`:
+
+```json
+{
+  "company1.com": {"server": "http://localhost:8000", "kt": "http://localhost:8001"},
+  "company2.org": {"server": "http://localhost:9000", "kt": "http://localhost:9001"}
+}
+```
+
+Build the client, then register both users (one config file each) and send:
+
+```bash
+cd ank && go build -o bin/ank ./client && cd ..
+
+ank/bin/ank -config run/alice.json register alice@company1.com
+ank/bin/ank -config run/bob.json register bob@company2.org
+
+ank/bin/ank -config run/alice.json send --to bob@company2.org --message "hey bob"
+ank/bin/ank -config run/bob.json read
+```
+
+Output:
+
+```
+[2026-12-21T16:04:16Z] alice@company1.com (verified): hey bob
+```
+
+## Authentication
+
+Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on `https://127.0.0.1:8443` (company1) and `https://127.0.0.1:9443` (company2), portals on `:9091`/`:9092`. Test users all share the password `ank-test-password` (alice/eve on company1, bob on company2). The CLI logs in with `ank login` and talks to the protected ports; inbound `POST /messages` and the KT routes stay open, and the integration test runs through the same proxy path. Users on the same server cannot read each other's mailboxes: the ANK server scopes `GET /messages/{hash}` to the authenticated `Remote-Email` identity. See [Authentication](https://omussell.github.io/ank/authentication/) for the full setup.
+
+## Building
+
+- Go binaries (1.26+): `cd ank && go build ./...` — entry points are `./client`, `./server`, `./key_transparency`.
+- Containers: `podman-compose build` — builds `localhost/ank-server` and `localhost/ank-kt` once and reuses them across all four compose services.
+- Docs: `doctave build`, then copy `site/` into `docs/` and commit — GitHub Pages serves the built site from `docs/` on main.
+
+## Tests
+
+- Unit: `cd ank && go test ./...` (also `go vet ./...`).
+- Integration: with the stack running (`podman-compose up -d`) and `mkcert -install` done, run `./integration-test.sh` — it logs in through the Authelia-protected proxy on both domains, sends in both directions, and checks delivery with `(verified)` plus rejection of unregistered recipients.
+
+## Documentation
+
+<https://omussell.github.io/ank>
 
 
-DNS should store the servers public key or some form of signature so we dont have spam and so we dont have to use DKIM/DMARC/SPF etc. for validation.
+## License
 
-
-Client is just http client via curl or python requests+typer cli
-Eventually the client could be a TUI?
-
-
-Its actually the same setup as SSH and SSHFP records
-We want ANKFP records lol. Or just use SRV as usual
-They're whats used to validate the server key
-
-Would there be two servers, one for users to login/keys, and one for sending/receiving messages?
-Need to log in to view the messages and decrypt them
-Would we need client/device keys? Each client to have a key to associate with a user? Existing clients just need password, new clients need MFA to double check its the correct user. Or if reset password.
-That would then require a server for managing users and their clients.
-
-Used with the client/server for sending messages. Maybe an email replacement using JMAP.
-
-## Implementation
-
-The Signal protocol is good, but its limited to usage with Signal the app. There are open source libraries, but they havent been updated on Github in a long time. The recommended library is written in Java.
-
-The Signal app also works based on phone numbers. It would be nicer to have an email address and password+MFA, then its device agnostic.
-
-Email is better as a messaging platform, but its old and frought with issues.
-
-Some email providers are centralised, because the average person doesnt care, and just wants email without faff. Other organisations want to self host because of trust and downtime. Likewise some organisations have compliance or security requirements so they have to self host. 
-
-Email is incredibly hard to self host at the moment. ISPs and big mail providers block residential IP blocks because of the high likelihood of spam.
-
-Need to consider the problems shown on https://craphound.com/spamsolutions.txt
-
-Proposed Solution:
-
-- JMAP protocol
-- Signal protocol
-- Strict enforcement of SPF/DKIM/DMARC/More acronyms...
-- Initial proof of concept using Python+FastAPI+PyNaCl
-- Eventually Rust or Ada/Spark + SparkNaCl for crypto and the server
-- Simple config, setup etc. Give it a domain name, it checks itself to make sure ^ acronyms are in place, then starts. 
-
-
-Use DNSSEC+DANE?
-Store signal keys in key transparency? Thats how people find out emails addresses of others and find out the keys
-Or maybe just a directory server that should be queried. Doesnt store the raw email address, it stores a hash of the email address. Returns if that email exists or not. Do we really need a blockchain merkle tree thingy to prove identity? Just DNSSEC+DANE of directory server domain name, have it run a server with TLS, and respond yes or no to a hash of the email address.
-
-Should we support HTML? It can be used as attack vector, scripts, malicious images, tracking pixels etc. Maybe a subset of HTML? Or Gemini? Or just plain text...?
-
-How to handle user authentication? user+pass, LDAP? oauth?
-
-Key transparency
-
-- Have a hash of the email address with its signal key(s). A hash rather than the email address itself so that it isnt publicly exposed.
-- Should it be a global system like DNS, or one maintained per domain? Maybe both? DNS is public for public facing email, then individual orgs have their own internal DNS for internal only traffic.
-
-https://sigstore.dev/
-
-Force TLS connections between servers. Minimum TLS ver is 1.3. 
-
-
-## Workflow
-
-- Client validates the user email address, password and MFA credentials.
-- Client checks DNS for the ANK server IP address of the recipient(s) domain(s). The DNS is secured by DNSSEC.
-- The TLS certificate for the ANK server and the ANK key transparency (KT) server are stored in DNS, secured by DNSSEC.
-- Client connects to the key transparency server for that domain and queries for the existence of the recipient(s) email address(es). The connection to the ANK KT server is secured with TLS.
-- If valid, Client gets the recipient signal keys, and encrypts the message via the signal protocol
-- The encrypted message is sent to the ANK server, over TLS.
-- The server receives the message and stores it in the database.
-- The recipients client retrieves this message from the server/database, over TLS.
-- The recipient decrypts the message.
-
-
-## Development Phases
-
-### Phase 1
-
-- Initial proof of concept using Python, FastAPI and curl
-- Just super basic client/server with HTTP and JSON for sending and receiving messages
-- Just JSON
-- No authentication, but user separation
-- Basic KT implementation, stored in redis or in memory
-- Messages stored in database like sqlite for testing
-
-This stage is to determine if we even want to use JMAP and Signal, or just much simpler implementation
-Could we instead use HTTP/JSON + public keys? Have the server serve the users public key. Like S/MIME but without the BS.
-How do you put HTML messages into JSON? Serialized? Not a good idea, look at EFAIL. Maybe just markdown instead, then client can render it.
+Unlicense

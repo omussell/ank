@@ -168,6 +168,15 @@ var apiHTTP = &http.Client{
 	},
 }
 
+// tlsHint appends a remediation note when a TLS verification error is almost
+// certainly the untrusted mkcert proxy certificate.
+func tlsHint(err error) string {
+	if strings.Contains(err.Error(), "x509") {
+		return " (proxy certificate not trusted — run: mkcert -install)"
+	}
+	return ""
+}
+
 var (
 	errNotLoggedIn = errors.New("not authenticated — run: ank login")
 	errDenied      = errors.New("access denied by authorization policy")
@@ -217,6 +226,9 @@ func apiRequest(method, url string, body any, email, domain string) (*http.Respo
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if email != "" {
+		req.Header.Set("Remote-Email", email)
+	}
 	if email != "" && domain != "" {
 		if s, ok := loadSession(email, domain); ok {
 			req.AddCookie(&http.Cookie{Name: s.Name, Value: s.Value})
@@ -224,6 +236,9 @@ func apiRequest(method, url string, body any, email, domain string) (*http.Respo
 	}
 	resp, err := apiHTTP.Do(req)
 	if err != nil {
+		if hint := tlsHint(err); hint != "" {
+			err = fmt.Errorf("%v%s", err, hint)
+		}
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusUnauthorized {
@@ -468,37 +483,49 @@ func cmdWhoami() {
 
 func cmdLogin(args []string) {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
+	usernameFlag := fs.String("username", "", "Authelia username")
+	passwordFlag := fs.String("password", "", "password (skips the interactive prompt)")
 	fs.Parse(args)
 	var config userConfig
 	_ = readJSONFile(configPath, &config)
 	email := config.Email
-	if email == "" {
-		fmt.Print("Username: ")
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-		if err != nil && line == "" {
-			fail("username prompt failed: %v", err)
-		}
-		email = strings.TrimSpace(line)
+	username := *usernameFlag
+	if username == "" {
 		if email == "" {
-			fail("no username entered")
+			fmt.Print("Username: ")
+			line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+			if err != nil && line == "" {
+				fail("username prompt failed: %v", err)
+			}
+			email = strings.TrimSpace(line)
+			if email == "" {
+				fail("no username entered")
+			}
 		}
+		username = usernameOf(email)
 	}
 	domain := ank.DomainOf(email)
+	if domain == "" {
+		fail("cannot resolve domain: %s has no email; run: ank register EMAIL", configPath)
+	}
 	entry, ok := loadDomains()[domain]
 	if !ok || entry.Authelia == "" {
 		fail("no Authelia URL for %s in ~/.ank/domains.json (add \"authelia\" to the domain entry)", domain)
 	}
-	username := usernameOf(email)
 	fmt.Printf("logging in to %s as %s (portal: %s)\n", domain, username, entry.Authelia)
-	fmt.Print("Password: ")
-	password, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Println()
-	if err != nil {
-		fail("password prompt failed: %v", err)
+	password := *passwordFlag
+	if password == "" {
+		fmt.Print("Password: ")
+		pw, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Println()
+		if err != nil {
+			fail("password prompt failed: %v", err)
+		}
+		password = string(pw)
 	}
 	body, err := json.Marshal(map[string]any{
 		"username":       username,
-		"password":       string(password),
+		"password":       password,
 		"keepMeSignedIn": true,
 	})
 	if err != nil {
@@ -506,7 +533,7 @@ func cmdLogin(args []string) {
 	}
 	resp, err := apiHTTP.Post(entry.Authelia+"/api/firstfactor", "application/json", bytes.NewReader(body))
 	if err != nil {
-		fail("Authelia unreachable: %v", err)
+		fail("Authelia unreachable: %v%s", err, tlsHint(err))
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -521,7 +548,7 @@ func cmdLogin(args []string) {
 	if len(cookies) == 0 {
 		fail("portal returned no session cookie")
 	}
-	path := sessionPath(domain, usernameOf(email))
+	path := sessionPath(domain, username)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		fail("%v", err)
 	}

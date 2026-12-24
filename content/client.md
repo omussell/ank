@@ -19,7 +19,7 @@ Two files, both under `$HOME/.ank`:
 }
 ```
 
-`kt_public_key` is an optional ed25519 pin (from the KT server's `GET /key`); with a pin, KT entries must verify against it or messages show as `(unverified)`.
+`kt_public_key` is an optional ed25519 pin (from the KT server's `GET /key`); with a pin, KT entries must verify against it or messages show as `(unverified)`. When the Authelia stack is in use, `server` points at the protected app (`https://127.0.0.1:8443` / `:9443`) and an `authelia` field gives the portal URL; the direct ports still work for local testing.
 
 ## Commands
 
@@ -28,9 +28,21 @@ ank [-config PATH] <command>
 ```
 
 - `register EMAIL` — generate a keypair if needed, write the config, publish the key to the domain's KT server, and register with the ANK server.
+- `login` — authenticate against the company's Authelia portal (username from the config email, prompted when there is none, or passed with `--username`/`--password` for non-interactive use) and store the session cookie at `~/.ank/sessions/<domain>/<username>.json`. Needed to read or send through the protected ports; the cookie is attached automatically afterwards. See [Authentication](https://omussell.github.io/ank/authentication/).
 - `send --to EMAIL --message MSG` — look up the recipient's key on their KT server, seal the envelope, and post the ciphertext to their ANK server. Fails if the recipient has no published key.
 - `read [-range START,END]` — fetch and decrypt messages. Default shows only the latest; `-range` filters by inclusive ISO days (e.g. `2026-12-20,2026-12-21`). Prints `[timestamp] sender (verified|unverified): body`.
 - `whoami` — print the configured email.
+
+## Authentication
+
+The company's ANK server sits behind NGINX + [Authelia](https://www.authelia.com/): requests to the protected ports (`https://127.0.0.1:8443` / `:9443`) are forward-authenticated, and the CLI obtains a session cookie with:
+
+```bash
+ank login    # prompts for Username if the config has no email, then password
+ank login --username alice --password ...   # non-interactive equivalent
+```
+
+The cookie is stored per company and user at `~/.ank/sessions/<domain>/<username>.json` and attached automatically to later requests. A missing/expired session shows as "not authenticated — run: ank login"; a `403` from Authelia (user not in the company's group) or from the ANK server (reading another user's mailbox) shows as "access denied by authorization policy". The integration test exercises this whole path (temporary Authelia accounts plus the `--username`/`--password` flags); direct-port usage skips login — the ANK server accepts a `Remote-Email` identity header there. Full setup: [Authentication](https://omussell.github.io/ank/authentication/).
 
 ## How a message is protected
 

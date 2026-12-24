@@ -13,16 +13,16 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
         rel="stylesheet">
 
-    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798126532"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798126532"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798123756" media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798126532" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798126532"
         media="screen" />
 
     <script>
-        var DOCTAVE_TIMESTAMP = "1798123756";
+        var DOCTAVE_TIMESTAMP = "1798126532";
         var BASE_PATH = "/ank/";
         var color = localStorage.getItem('doctave-color')
 
@@ -90,7 +90,7 @@
             <div class='doctave-content'>
                 <h1 id="authentication">Authentication</h1>
 <p>Each company runs its own <a href="https://www.authelia.com/">Authelia</a> instance and NGINX reverse proxy in front of its ANK server. The proxy performs <a href="https://www.authelia.com/integration/proxies/nginx/">forward authentication</a> with NGINX <code>auth_request</code>: every request is checked against Authelia before it reaches the ANK server.</p>
-<p>The model is email-like: each company's ANK server is its mail server. Inbound delivery (<code>POST /messages</code>) is open — an Authelia <code>bypass</code> rule lets anyone drop encrypted mail for a registered recipient without an account — while mailbox reads and registration require Authelia. The ANK server itself remains auth-free; authentication happens entirely at the proxy layer. KT servers stay public directories (their security model is key pinning, not user auth) and are also served unauthenticated through the proxy (<code>/keys</code>, <code>/key</code>).</p>
+<p>The model is email-like: each company's ANK server is its mail server. Inbound delivery (<code>POST /messages</code>) is open — an Authelia <code>bypass</code> rule lets anyone drop encrypted mail for a registered recipient without an account — while mailbox reads and registration require Authelia. Authentication happens at the proxy layer, but the ANK server also enforces per-user mailbox isolation on reads using the authenticated identity (see below). KT servers stay public directories (their security model is key pinning, not user auth) and are also served unauthenticated through the proxy (<code>/keys</code>, <code>/key</code>).</p>
 <h2 id="ports">Ports</h2>
 <table>
 <thead>
@@ -145,8 +145,8 @@
 <tr>
 <td>company1</td>
 <td>eve</td>
-<td>(none)</td>
-<td>denied (403)</td>
+<td>company1-users</td>
+<td>allowed</td>
 </tr>
 <tr>
 <td>company2</td>
@@ -161,9 +161,11 @@
 <ol>
 <li>Unauthenticated request to the protected port → <code>302</code> to the Authelia portal with an <code>rd</code> return URL.</li>
 <li>Login at the portal → session cookie set for <code>127.0.0.1</code> (HttpOnly, Secure, SameSite=Lax).</li>
-<li>Authenticated request → NGINX subrequest to Authelia's <code>/api/authz/auth-request</code>; on success the request is proxied to the ANK server with <code>Remote-User</code> / <code>Remote-Groups</code> headers injected.</li>
-<li>Authenticated but not authorized (eve) → <code>403</code>.</li>
+<li>Authenticated request → NGINX subrequest to Authelia's <code>/api/authz/auth-request</code>; on success the request is proxied to the ANK server with <code>Remote-User</code> / <code>Remote-Groups</code> / <code>Remote-Email</code> headers injected.</li>
+<li>Authenticated but not in the company's users group → <code>403</code> at the proxy.</li>
 </ol>
+<h3 id="per-user-mailbox-isolation">Per-user mailbox isolation</h3>
+<p>Authelia authorizes <em>access to the service</em>; the ANK server enforces <em>whose mailbox</em>: <code>GET /messages/{hash}</code> only returns messages when <code>blake3(Remote-Email)</code> equals <code>{hash}</code> (<code>401</code> without the header, <code>403</code> on mismatch). Alice and Eve are both valid company1 users, but Eve requesting Alice's hash gets <code>403</code>. Behind the proxy the header is Authelia's (NGINX overwrites anything a client sends); on the direct ports the CLI sends its own email, so the check holds on both paths.</p>
 <pre><code class="language-bash"># Unauthenticated: redirect to the portal
 curl -sk -o /dev/null -w '%{http_code} %{redirect_url}\n' https://127.0.0.1:8443/users/x
 
@@ -174,9 +176,10 @@ curl -sk -c /tmp/jar -o /dev/null -X POST https://127.0.0.1:9091/api/firstfactor
 curl -sk -b /tmp/jar https://127.0.0.1:8443/users/&lt;email_hash&gt;
 </code></pre>
 <h3 id="cli-login">CLI login</h3>
-<p>The ANK CLI logs in against the same portal API (<code>POST /api/firstfactor</code>, username derived from the config email or given explicitly) and stores the session cookie per company and user:</p>
-<pre><code class="language-bash">ank -config ~/.ank/config.json login   # username from the config email
-ank login bob@company2.org             # or an explicit address
+<p>The ANK CLI logs in against the same portal API (<code>POST /api/firstfactor</code>, username derived from the config email, prompted for, or passed with <code>--username</code>) and stores the session cookie per company and user:</p>
+<pre><code class="language-bash">ank -config ~/.ank/config.json login   # username taken from the config email
+ank login                              # prompts for Username when no config email
+ank login --username alice --password ank-test-password   # non-interactive
 ank -config ~/.ank/config.json read    # cookie attached automatically
 </code></pre>
 <p>Sessions live in <code>~/.ank/sessions/&lt;domain&gt;/&lt;username&gt;.json</code>. <code>~/.ank/domains.json</code> points each domain at the protected app (<code>server</code>: <code>https://127.0.0.1:8443</code> / <code>:9443</code>), the Authelia portal (<code>authelia</code>), and the public KT (<code>kt</code>). The CLI never implements MFA itself: if an account enrolls a second factor, Authelia's response is surfaced and the portal handles the rest. Redirects are not followed — a <code>302</code>/<code>401</code> becomes &quot;not authenticated — run: ank login&quot;, <code>403</code> becomes &quot;access denied by authorization policy&quot;.</p>
@@ -185,7 +188,7 @@ ank -config ~/.ank/config.json read    # cookie attached automatically
 <li>Certificates are generated with <a href="https://mkcert.dev/">mkcert</a> for <code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code> into <code>certs/</code> (gitignored) and used by both NGINX and Authelia (<code>server.tls</code>). Run <code>mkcert -install</code> once so browsers trust the local CA.</li>
 <li>Authelia state (SQLite database, notification file) lives in <code>authelia/&lt;company&gt;/data/</code> (gitignored). Sessions are in-memory; restarting Authelia logs everyone out.</li>
 <li>All secrets in <code>authelia/&lt;company&gt;/configuration.yml</code> (session, JWT, storage encryption) are throwaway dev values.</li>
-<li>The ANK CLI authenticates via <code>ank login</code> (above); the integration test sandboxes its own <code>domains.json</code> and keeps using the direct ANK/KT ports, which remain unauthenticated.</li>
+<li>The ANK CLI authenticates via <code>ank login</code> (above); the integration test exercises the full proxy path: it creates temporary Authelia accounts for its <code>itest-*</code> identities, logs in non-interactively (<code>--username</code>/<code>--password</code>), and removes the accounts afterwards. It requires <code>mkcert -install</code>, since the CLI verifies the proxy certificate.</li>
 </ul>
             </div>
             <div class='sidebar-right'>
@@ -203,6 +206,9 @@ ank -config ~/.ank/config.json read    # cookie attached automatically
                         </li>
                         <li class='page-nav-level-2'>
                             <a href='#flow'>Flow</a>
+                        </li>
+                        <li class='page-nav-level-3'>
+                            <a href='#per-user-mailbox-isolation'>Per-user mailbox isolation</a>
                         </li>
                         <li class='page-nav-level-3'>
                             <a href='#cli-login'>CLI login</a>
@@ -229,11 +235,11 @@ ank -config ~/.ank/config.json read    # cookie attached automatically
             </div>
         </div>
     </div>
-    <script type="text/javascript" src="/ank/assets/katex.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/prism.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798123756"></script>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798126532"></script>
 
     <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
 

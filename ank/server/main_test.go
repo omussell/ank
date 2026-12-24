@@ -64,8 +64,10 @@ func TestMessageFlow(t *testing.T) {
 		t.Fatalf("expected 201, got %d", rec.Code)
 	}
 
+	req := httptest.NewRequest("GET", "/messages/"+bobHash, nil)
+	req.Header.Set("Remote-Email", "bob@company2.org")
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/messages/"+bobHash, nil))
+	mux.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
@@ -75,5 +77,19 @@ func TestMessageFlow(t *testing.T) {
 	}
 	if strings.Contains(body, "bob@") || strings.Contains(body, "sender") {
 		t.Fatalf("raw identifiers leaked: %s", body)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/messages/"+bobHash, nil))
+	if rec.Code != 401 {
+		t.Fatalf("expected 401 without identity, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest("GET", "/messages/"+bobHash, nil)
+	req.Header.Set("Remote-Email", "alice@company2.org")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 403 {
+		t.Fatalf("expected 403 for another user's mailbox, got %d", rec.Code)
 	}
 }

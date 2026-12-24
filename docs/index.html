@@ -13,16 +13,16 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
         rel="stylesheet">
 
-    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798126532"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798126532"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798123756" media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798123756"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798126532" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798126532"
         media="screen" />
 
     <script>
-        var DOCTAVE_TIMESTAMP = "1798123756";
+        var DOCTAVE_TIMESTAMP = "1798126532";
         var BASE_PATH = "/ank/";
         var color = localStorage.getItem('doctave-color')
 
@@ -88,105 +88,58 @@
                 </nav>
             </div>
             <div class='doctave-content'>
-                <p>For initial version, should be purely plain text messages. We are going to be storing them inside a database so will need to be small amount of text.
-No formatting, no attachments, no hypertext or images.
-Can have links, but it will be plaintext.
-Should use sqlite mainly
-Postgres is future option but shouldnt necessarily be needed anyway, sqlite can cope.</p>
-<p>DNS should store the servers public key or some form of signature so we dont have spam and so we dont have to use DKIM/DMARC/SPF etc. for validation.</p>
-<p>Client is just http client via curl or python requests+typer cli
-Eventually the client could be a TUI?</p>
-<p>Its actually the same setup as SSH and SSHFP records
-We want ANKFP records lol. Or just use SRV as usual
-They're whats used to validate the server key</p>
-<p>Would there be two servers, one for users to login/keys, and one for sending/receiving messages?
-Need to log in to view the messages and decrypt them
-Would we need client/device keys? Each client to have a key to associate with a user? Existing clients just need password, new clients need MFA to double check its the correct user. Or if reset password.
-That would then require a server for managing users and their clients.</p>
-<p>Used with the client/server for sending messages. Maybe an email replacement using JMAP.</p>
-<h2 id="implementation">Implementation</h2>
-<p>The Signal protocol is good, but its limited to usage with Signal the app. There are open source libraries, but they havent been updated on Github in a long time. The recommended library is written in Java.</p>
-<p>The Signal app also works based on phone numbers. It would be nicer to have an email address and password+MFA, then its device agnostic.</p>
-<p>Email is better as a messaging platform, but its old and frought with issues.</p>
-<p>Some email providers are centralised, because the average person doesnt care, and just wants email without faff. Other organisations want to self host because of trust and downtime. Likewise some organisations have compliance or security requirements so they have to self host.</p>
-<p>Email is incredibly hard to self host at the moment. ISPs and big mail providers block residential IP blocks because of the high likelihood of spam.</p>
-<p>Need to consider the problems shown on https://craphound.com/spamsolutions.txt</p>
-<p>Proposed Solution:</p>
+                <p>Ank, named after ankylosaurus, armoured dinosaur</p>
+<p>End-to-end encrypted messaging</p>
+<p>This was/is an ambitious attempt to create a secure messaging service akin to Whatsapp. It intends to use ideas like DANE for storing PKI certificates and takes ideas from Certificate Transparency and applies them to user keys.</p>
+<p>It would start small and be based on HTTP requests only so that a CLI/TUI/GUI could be created later.</p>
+<h2 id="how-it-works">How it works</h2>
+<p>Each domain runs two services:</p>
 <ul>
-<li>
-<p>JMAP protocol</p>
-</li>
-<li>
-<p>Signal protocol</p>
-</li>
-<li>
-<p>Strict enforcement of SPF/DKIM/DMARC/More acronyms...</p>
-</li>
-<li>
-<p>Initial proof of concept using Python+FastAPI+PyNaCl</p>
-</li>
-<li>
-<p>Eventually Rust or Ada/Spark + SparkNaCl for crypto and the server</p>
-</li>
-<li>
-<p>Simple config, setup etc. Give it a domain name, it checks itself to make sure ^ acronyms are in place, then starts.</p>
-</li>
+<li><strong>ANK server</strong> (sqlite): <code>users(email_hash)</code> and <code>messages(recipient_hash, ciphertext, created_at)</code>. No plaintext emails and no sender identity — only <code>blake3</code> hashes and ciphertext.</li>
+<li><strong>Key transparency (KT) server</strong> (sqlite): a <code>blake3(email) -&gt; public_key</code> directory of X25519 public keys.</li>
 </ul>
-<p>Use DNSSEC+DANE?
-Store signal keys in key transparency? Thats how people find out emails addresses of others and find out the keys
-Or maybe just a directory server that should be queried. Doesnt store the raw email address, it stores a hash of the email address. Returns if that email exists or not. Do we really need a blockchain merkle tree thingy to prove identity? Just DNSSEC+DANE of directory server domain name, have it run a server with TLS, and respond yes or no to a hash of the email address.</p>
-<p>Should we support HTML? It can be used as attack vector, scripts, malicious images, tracking pixels etc. Maybe a subset of HTML? Or Gemini? Or just plain text...?</p>
-<p>How to handle user authentication? user+pass, LDAP? oauth?</p>
-<p>Key transparency</p>
+<p>The client (<code>ank</code> CLI) assumes one user per config file. By default it uses <code>~/.ank/config.json</code> (email address plus key material); a <code>-config PATH</code> flag selects a different config file, which is how multiple clients are run at the same time. Domain endpoints come from <code>~/.ank/domains.json</code>, mapping each domain to its <code>{server, kt}</code> URLs (a stand-in for the target DNS A records).</p>
+<p>All identifiers are <code>blake3(email)</code>. A message is a sealed envelope <code>{from, sender_pub, body}</code>, encrypted to the recipient's KT-published public key with an ephemeral X25519 key (nacl/box). On read, the recipient decrypts and compares the envelope's <code>sender_pub</code> against the sender domain's KT entry, printing <code>(verified)</code> or <code>(unverified)</code>. This proves the key is the one published, not private-key possession — there is no authentication or signing yet.</p>
+<h2 id="example:-alice@company1.com-sends-to-bob@company2.org">Example: alice@company1.com sends to bob@company2.org</h2>
+<p>Start the stack (company1.com on :8000/:8001, company2.org on :9000/:9001):</p>
+<pre><code class="language-bash">podman-compose build
+podman-compose up -d
+</code></pre>
+<p>Point the client at it — <code>~/.ank/domains.json</code>:</p>
+<pre><code class="language-json">{
+  &quot;company1.com&quot;: {&quot;server&quot;: &quot;http://localhost:8000&quot;, &quot;kt&quot;: &quot;http://localhost:8001&quot;},
+  &quot;company2.org&quot;: {&quot;server&quot;: &quot;http://localhost:9000&quot;, &quot;kt&quot;: &quot;http://localhost:9001&quot;}
+}
+</code></pre>
+<p>Build the client, then register both users (one config file each) and send:</p>
+<pre><code class="language-bash">cd ank &amp;&amp; go build -o bin/ank ./client &amp;&amp; cd ..
+
+ank/bin/ank -config run/alice.json register alice@company1.com
+ank/bin/ank -config run/bob.json register bob@company2.org
+
+ank/bin/ank -config run/alice.json send --to bob@company2.org --message &quot;hey bob&quot;
+ank/bin/ank -config run/bob.json read
+</code></pre>
+<p>Output:</p>
+<pre><code>[2026-12-21T16:04:16Z] alice@company1.com (verified): hey bob
+</code></pre>
+<h2 id="authentication">Authentication</h2>
+<p>Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on <code>https://127.0.0.1:8443</code> (company1) and <code>https://127.0.0.1:9443</code> (company2), portals on <code>:9091</code>/<code>:9092</code>. Test users all share the password <code>ank-test-password</code> (alice/eve on company1, bob on company2). The CLI logs in with <code>ank login</code> and talks to the protected ports; inbound <code>POST /messages</code> and the KT routes stay open, and the integration test runs through the same proxy path. Users on the same server cannot read each other's mailboxes: the ANK server scopes <code>GET /messages/{hash}</code> to the authenticated <code>Remote-Email</code> identity. See <a href="https://omussell.github.io/ank/authentication/">Authentication</a> for the full setup.</p>
+<h2 id="building">Building</h2>
 <ul>
-<li>Have a hash of the email address with its signal key(s). A hash rather than the email address itself so that it isnt publicly exposed.</li>
-<li>Should it be a global system like DNS, or one maintained per domain? Maybe both? DNS is public for public facing email, then individual orgs have their own internal DNS for internal only traffic.</li>
+<li>Go binaries (1.26+): <code>cd ank &amp;&amp; go build ./...</code> — entry points are <code>./client</code>, <code>./server</code>, <code>./key_transparency</code>.</li>
+<li>Containers: <code>podman-compose build</code> — builds <code>localhost/ank-server</code> and <code>localhost/ank-kt</code> once and reuses them across all four compose services.</li>
+<li>Docs: <code>doctave build</code>, then copy <code>site/</code> into <code>docs/</code> and commit — GitHub Pages serves the built site from <code>docs/</code> on main.</li>
 </ul>
-<p>https://sigstore.dev/</p>
-<p>Force TLS connections between servers. Minimum TLS ver is 1.3.</p>
-<h2 id="workflow">Workflow</h2>
+<h2 id="tests">Tests</h2>
 <ul>
-<li>
-<p>Client validates the user email address, password and MFA credentials.</p>
-</li>
-<li>
-<p>Client checks DNS for the ANK server IP address of the recipient(s) domain(s). The DNS is secured by DNSSEC.</p>
-</li>
-<li>
-<p>The TLS certificate for the ANK server and the ANK key transparency (KT) server are stored in DNS, secured by DNSSEC.</p>
-</li>
-<li>
-<p>Client connects to the key transparency server for that domain and queries for the existence of the recipient(s) email address(es). The connection to the ANK KT server is secured with TLS.</p>
-</li>
-<li>
-<p>If valid, Client gets the recipient signal keys, and encrypts the message via the signal protocol</p>
-</li>
-<li>
-<p>The encrypted message is sent to the ANK server, over TLS.</p>
-</li>
-<li>
-<p>The server receives the message and stores it in the database.</p>
-</li>
-<li>
-<p>The recipients client retrieves this message from the server/database, over TLS.</p>
-</li>
-<li>
-<p>The recipient decrypts the message.</p>
-</li>
+<li>Unit: <code>cd ank &amp;&amp; go test ./...</code> (also <code>go vet ./...</code>).</li>
+<li>Integration: with the stack running (<code>podman-compose up -d</code>) and <code>mkcert -install</code> done, run <code>./integration-test.sh</code> — it logs in through the Authelia-protected proxy on both domains, sends in both directions, and checks delivery with <code>(verified)</code> plus rejection of unregistered recipients.</li>
 </ul>
-<h2 id="development-phases">Development Phases</h2>
-<h3 id="phase-1">Phase 1</h3>
-<ul>
-<li>Initial proof of concept using Python, FastAPI and curl</li>
-<li>Just super basic client/server with HTTP and JSON for sending and receiving messages</li>
-<li>Just JSON</li>
-<li>No authentication, but user separation</li>
-<li>Basic KT implementation, stored in redis or in memory</li>
-<li>Messages stored in database like sqlite for testing</li>
-</ul>
-<p>This stage is to determine if we even want to use JMAP and Signal, or just much simpler implementation
-Could we instead use HTTP/JSON + public keys? Have the server serve the users public key. Like S/MIME but without the BS.
-How do you put HTML messages into JSON? Serialized? Not a good idea, look at EFAIL. Maybe just markdown instead, then client can render it.</p>
+<h2 id="documentation">Documentation</h2>
+<p><a href="https://omussell.github.io/ank">https://omussell.github.io/ank</a></p>
+<h2 id="license">License</h2>
+<p>Unlicense</p>
 
             </div>
             <div class='sidebar-right'>
@@ -194,16 +147,25 @@ How do you put HTML messages into JSON? Serialized? Not a good idea, look at EFA
                     <p class='page-nav-header'>On this page</p>
                     <ul>
                         <li class='page-nav-level-2'>
-                            <a href='#implementation'>Implementation</a>
+                            <a href='#how-it-works'>How it works</a>
                         </li>
                         <li class='page-nav-level-2'>
-                            <a href='#workflow'>Workflow</a>
+                            <a href='#example:-alice@company1.com-sends-to-bob@company2.org'>Example: alice@company1.com sends to bob@company2.org</a>
                         </li>
                         <li class='page-nav-level-2'>
-                            <a href='#development-phases'>Development Phases</a>
+                            <a href='#authentication'>Authentication</a>
                         </li>
-                        <li class='page-nav-level-3'>
-                            <a href='#phase-1'>Phase 1</a>
+                        <li class='page-nav-level-2'>
+                            <a href='#building'>Building</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#tests'>Tests</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#documentation'>Documentation</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#license'>License</a>
                         </li>
                     </ul>
                 </div>
@@ -224,11 +186,11 @@ How do you put HTML messages into JSON? Serialized? Not a good idea, look at EFA
             </div>
         </div>
     </div>
-    <script type="text/javascript" src="/ank/assets/katex.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/prism.js?v=1798123756"></script>
-    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798123756"></script>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798126532"></script>
 
     <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
 

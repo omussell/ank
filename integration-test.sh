@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-# Integration test for the ank prototype against a running docker-compose stack
-# (company1.com on :8000/:8001, company2.org on :9000/:9001).
+# Integration test for the ank prototype against the running docker-compose stack,
+# through the real NGINX + Authelia path: company1.com via https://127.0.0.1:8443,
+# company2.org via https://127.0.0.1:9443 (portals :9091/:9092).
+#
+# Prerequisites: podman-compose up -d, and mkcert -install (the CLI verifies the
+# proxy certificate against the system trust store).
+#
+# The itest identities get temporary Authelia accounts for the duration of the
+# run (appended to authelia/<company>/users_database.yml, restored on exit).
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -10,11 +17,69 @@ ANK=ank/bin/ank
 
 SANDBOX="run/itest-$$"
 mkdir -p "$SANDBOX/.ank"
-trap 'rm -rf "$SANDBOX"' EXIT
+
+for url in https://127.0.0.1:8443/ https://127.0.0.1:9443/; do
+	if ! curl -sk -m 3 -o /dev/null "$url"; then
+		echo "stack not reachable at $url (run: podman-compose up -d; also: mkcert -install)"
+		exit 1
+	fi
+done
+
+# Temporary Authelia accounts for the itest identities (password: ank-test-password).
+HASH='$argon2id$v=19$m=65536,t=3,p=4$ZxdY9LkbHFFAfuZVisrT0A$F0+0tWjbee9Nx24J7/3uo0WqRiE+J/2cxv5UjXsdpFg'
+for c in company1 company2; do
+	cp "authelia/$c/users_database.yml" "$SANDBOX/users_database-$c.yml"
+done
+restore() {
+	for c in company1 company2; do
+		[ -f "$SANDBOX/users_database-$c.yml" ] && cp "$SANDBOX/users_database-$c.yml" "authelia/$c/users_database.yml"
+	done
+	podman-compose stop authelia-company1 authelia-company2 nginx-company1 nginx-company2 >/dev/null 2>&1 || true
+	podman-compose start authelia-company1 authelia-company2 nginx-company1 nginx-company2 >/dev/null 2>&1 || true
+	rm -rf "$SANDBOX"
+}
+trap restore EXIT
+
+# The committed yml files have no trailing newline; add one before appending.
+printf '\n' >>authelia/company1/users_database.yml
+cat >>authelia/company1/users_database.yml <<EOF
+  itest-alice:
+    disabled: false
+    displayname: 'ITest Alice'
+    password: '$HASH'
+    email: 'itest-alice@company1.com'
+    groups:
+      - 'company1-users'
+EOF
+printf '\n' >>authelia/company2/users_database.yml
+cat >>authelia/company2/users_database.yml <<EOF
+  itest-bob:
+    disabled: false
+    displayname: 'ITest Bob'
+    password: '$HASH'
+    email: 'itest-bob@company2.org'
+    groups:
+      - 'company2-users'
+EOF
+# nginx caches the authelia upstream IP, so bounce both when authelia reloads
+# its user file. stop+start (not restart) keeps podman-compose's dependency
+# ordering happy.
+podman-compose stop authelia-company1 authelia-company2 nginx-company1 nginx-company2 >/dev/null
+podman-compose start authelia-company1 authelia-company2 nginx-company1 nginx-company2 >/dev/null
+ready=0
+for _ in $(seq 1 30); do
+	if curl -sk -m 2 -o /dev/null https://127.0.0.1:9091/ && curl -sk -m 2 -o /dev/null https://127.0.0.1:9443/; then
+		ready=1
+		break
+	fi
+	sleep 1
+done
+[ "$ready" -eq 1 ] || { echo "authelia/nginx did not come back up"; exit 1; }
+
 cat >"$SANDBOX/.ank/domains.json" <<'EOF'
 {
-  "company1.com": {"server": "http://localhost:8000", "kt": "http://localhost:8001", "kt_public_key": "OBRw0FmkPQr5KjKq7w5Th9sXDzwyF6xvggSjE5bEtE0="},
-  "company2.org": {"server": "http://localhost:9000", "kt": "http://localhost:9001", "kt_public_key": "Bst9NJ1Tp5MnEMtny9SNFTzhaf56MYaTghSq7BlCxpc="}
+  "company1.com": {"server": "https://127.0.0.1:8443", "kt": "https://127.0.0.1:8443", "kt_public_key": "OBRw0FmkPQr5KjKq7w5Th9sXDzwyF6xvggSjE5bEtE0=", "authelia": "https://127.0.0.1:9091"},
+  "company2.org": {"server": "https://127.0.0.1:9443", "kt": "https://127.0.0.1:9443", "kt_public_key": "Bst9NJ1Tp5MnEMtny9SNFTzhaf56MYaTghSq7BlCxpc=", "authelia": "https://127.0.0.1:9092"}
 }
 EOF
 export HOME="$SANDBOX"
@@ -33,17 +98,16 @@ check() { # description, expected grep pattern, output
 	fi
 }
 
-for url in http://localhost:8000 http://localhost:8001 http://localhost:9000 http://localhost:9001; do
-	if ! curl -s -m 3 -o /dev/null "$url/"; then
-		echo "stack not reachable at $url (run: podman-compose up -d)"
-		exit 1
-	fi
-done
-
 MSG_AB="ab-$(date +%s)-$$"
 MSG_BA="ba-$(date +%s)-$$"
 ALICE_CFG="$SANDBOX/alice.json"
 BOB_CFG="$SANDBOX/bob.json"
+# Login resolves the company from the config email, so seed it before logging in.
+printf '{"email":"itest-alice@company1.com"}\n' >"$ALICE_CFG"
+printf '{"email":"itest-bob@company2.org"}\n' >"$BOB_CFG"
+
+"$ANK" -config "$ALICE_CFG" login --username itest-alice --password ank-test-password >/dev/null
+"$ANK" -config "$BOB_CFG" login --username itest-bob --password ank-test-password >/dev/null
 
 "$ANK" -config "$ALICE_CFG" register itest-alice@company1.com >/dev/null
 "$ANK" -config "$BOB_CFG" register itest-bob@company2.org >/dev/null
@@ -68,7 +132,8 @@ set -e
 check "read -range rejects malformed range" "range must be START,END" "$err"
 
 BADPIN_HOME="$SANDBOX/badpin"
-mkdir -p "$BADPIN_HOME/.ank"
+mkdir -p "$BADPIN_HOME/.ank/sessions/company2.org"
+cp "$HOME/.ank/sessions/company2.org/itest-bob.json" "$BADPIN_HOME/.ank/sessions/company2.org/"
 sed 's/OBRw0FmkPQr5KjKq7w5Th9sXDzwyF6xvggSjE5bEtE0=/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/' "$SANDBOX/.ank/domains.json" >"$BADPIN_HOME/.ank/domains.json"
 out=$(HOME="$BADPIN_HOME" "$ANK" -config "$BOB_CFG" read)
 check "wrong KT pin downgrades to unverified" "itest-alice@company1.com (unverified): $MSG_AB" "$out"
