@@ -1,0 +1,9 @@
+title: ANK
+docs_dir: content
+logo: assets/mention.svg
+navigation:
+  - path: content/index.md
+  - path: content/why.md
+  - path: content/client.md
+  - path: content/server.md
+  - path: content/key_transparency.md

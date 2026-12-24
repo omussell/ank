@@ -9,7 +9,7 @@
 # Ada Library Information
 *.ali
 
-# Mkdocs documentation
+# Documentation site
 site
 
 # Go binaries

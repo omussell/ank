@@ -6,7 +6,7 @@ End-to-end encrypted messaging prototype. Go 1.26; no CI config. README.md is th
 
 - The Go module is `ank/` (module `ank`), NOT the repo root. Run `go build/test/vet` from `ank/`.
 - Entry points: `ank/client` (CLI, one user per config file), `ank/server`, `ank/key_transparency`. Shared code lives in `ank/internal/ank` (blake3 email hashing, sealed-envelope crypto).
-- `docs/` + `mkdocs.yml` = mkdocs "material" site; build output `site/` is gitignored.
+- Docs: Markdown sources in `content/` + `doctave.yaml`. GitHub Pages serves the built site from `docs/` on main, so built output must be committed there. Rebuild with: `doctave build && rm -rf docs && mkdir docs && cp -R site/. docs/`. `site/` is gitignored scratch; assets/logo/`.nojekyll` live under `content/_include/`.
 
 ## Commands
 

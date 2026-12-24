@@ -59,6 +59,7 @@ Output:
 
 - Go binaries (1.26+): `cd ank && go build ./...` — entry points are `./client`, `./server`, `./key_transparency`.
 - Containers: `podman-compose build` — builds `localhost/ank-server` and `localhost/ank-kt` once and reuses them across all four compose services.
+- Docs: `doctave build`, then copy `site/` into `docs/` and commit — GitHub Pages serves the built site from `docs/` on main.
 
 ## Tests
 
