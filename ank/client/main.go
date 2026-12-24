@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
@@ -468,14 +469,19 @@ func cmdWhoami() {
 func cmdLogin(args []string) {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
 	fs.Parse(args)
-	email := fs.Arg(0)
+	var config userConfig
+	_ = readJSONFile(configPath, &config)
+	email := config.Email
 	if email == "" {
-		var config userConfig
-		_ = readJSONFile(configPath, &config)
-		email = config.Email
-	}
-	if email == "" {
-		fail("usage: ank login EMAIL (or run with a registered -config)")
+		fmt.Print("Username: ")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			fail("username prompt failed: %v", err)
+		}
+		email = strings.TrimSpace(line)
+		if email == "" {
+			fail("no username entered")
+		}
 	}
 	domain := ank.DomainOf(email)
 	entry, ok := loadDomains()[domain]
