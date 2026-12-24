@@ -1,8 +1,9 @@
 title: ANK
 docs_dir: content
+base_path: /ank
 logo: assets/mention.svg
 navigation:
-  - path: content/index.md
+  - path: content/README.md
   - path: content/why.md
   - path: content/client.md
   - path: content/server.md
