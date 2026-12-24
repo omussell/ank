@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ed25519"
 	"golang.org/x/crypto/nacl/box"
+	"golang.org/x/term"
 
 	"ank/internal/ank"
 )
@@ -25,6 +28,7 @@ type domainConfig struct {
 	Server      string `json:"server"`
 	KT          string `json:"kt"`
 	KTPublicKey string `json:"kt_public_key,omitempty"`
+	Authelia    string `json:"authelia,omitempty"`
 }
 
 type keyEntry struct {
@@ -157,16 +161,83 @@ func decrypt(privateKeyB64, ciphertextB64 string) (string, error) {
 	return string(plaintext), nil
 }
 
-func postJSON(url string, body any) (*http.Response, error) {
-	data, err := json.Marshal(body)
+var apiHTTP = &http.Client{
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+var (
+	errNotLoggedIn = errors.New("not authenticated — run: ank login")
+	errDenied      = errors.New("access denied by authorization policy")
+)
+
+type session struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func usernameOf(email string) string {
+	if i := strings.Index(email, "@"); i >= 0 {
+		return email[:i]
+	}
+	return email
+}
+
+func sessionPath(domain, username string) string {
+	return filepath.Join(ankDir, "sessions", domain, username+".json")
+}
+
+func loadSession(email, domain string) (session, bool) {
+	var s session
+	if err := readJSONFile(sessionPath(domain, usernameOf(email)), &s); err != nil || s.Name == "" {
+		return session{}, false
+	}
+	return s, true
+}
+
+// apiRequest calls an ank server or KT endpoint. When email and domain are
+// non-empty it attaches that user's Authelia session cookie for that domain
+// if one exists. Redirects are not followed: a 302 from the proxy means the
+// caller must log in.
+func apiRequest(method, url string, body any, email, domain string) (*http.Response, error) {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, url, reader)
 	if err != nil {
 		return nil, err
 	}
-	return http.Post(url, "application/json", bytes.NewReader(data))
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if email != "" && domain != "" {
+		if s, ok := loadSession(email, domain); ok {
+			req.AddCookie(&http.Cookie{Name: s.Name, Value: s.Value})
+		}
+	}
+	resp, err := apiHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		return nil, errNotLoggedIn
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		resp.Body.Close()
+		return nil, errDenied
+	}
+	return resp, nil
 }
 
 func lookupKey(ktURL, email string) (keyEntry, bool) {
-	response, err := http.Get(fmt.Sprintf("%s/keys/%s", ktURL, ank.EmailHash(email)))
+	response, err := apiRequest("GET", fmt.Sprintf("%s/keys/%s", ktURL, ank.EmailHash(email)), nil, "", "")
 	if err != nil {
 		fail("KT unreachable: %v", err)
 	}
@@ -213,8 +284,9 @@ func cmdRegister(args []string) {
 		fail("usage: ank register EMAIL")
 	}
 	domains := loadDomains()
-	server := endpoint(domains, ank.DomainOf(email), "server")
-	kt := endpoint(domains, ank.DomainOf(email), "kt")
+	domain := ank.DomainOf(email)
+	server := endpoint(domains, domain, "server")
+	kt := endpoint(domains, domain, "kt")
 
 	var config userConfig
 	_ = readJSONFile(configPath, &config)
@@ -238,19 +310,19 @@ func cmdRegister(args []string) {
 	}
 	writeFile(configPath, config)
 
-	response, err := postJSON(kt+"/keys", map[string]string{"email": email, "public_key": publicKeyB64})
+	response, err := apiRequest("POST", kt+"/keys", map[string]string{"email": email, "public_key": publicKeyB64}, "", "")
 	if err != nil {
-		fail("KT unreachable: %v", err)
+		fail("key transparency unreachable: %v", err)
 	}
 	response.Body.Close()
 	if response.StatusCode != 200 {
 		fail("key transparency registration failed: %d", response.StatusCode)
 	}
-	response, err = postJSON(server+"/users", map[string]string{
+	response, err = apiRequest("POST", server+"/users", map[string]string{
 		"email_hash": ank.EmailHash(email),
-	})
+	}, email, domain)
 	if err != nil {
-		fail("server unreachable: %v", err)
+		fail("%v", err)
 	}
 	response.Body.Close()
 	if response.StatusCode != 201 && response.StatusCode != 409 {
@@ -289,12 +361,12 @@ func cmdSend(args []string) {
 	if err != nil {
 		fail("encryption failed: %v", err)
 	}
-	response, err := postJSON(server+"/messages", map[string]string{
+	response, err := apiRequest("POST", server+"/messages", map[string]string{
 		"recipient_hash": ank.EmailHash(*to),
 		"ciphertext":     ciphertext,
-	})
+	}, config.Email, toDomain)
 	if err != nil {
-		fail("server unreachable: %v", err)
+		fail("%v", err)
 	}
 	response.Body.Close()
 	if response.StatusCode != 201 {
@@ -347,9 +419,9 @@ func cmdRead(args []string) {
 	domains := loadDomains()
 	server := endpoint(domains, ank.DomainOf(config.Email), "server")
 
-	response, err := http.Get(fmt.Sprintf("%s/messages/%s", server, ank.EmailHash(config.Email)))
+	response, err := apiRequest("GET", fmt.Sprintf("%s/messages/%s", server, ank.EmailHash(config.Email)), nil, config.Email, ank.DomainOf(config.Email))
 	if err != nil {
-		fail("server unreachable: %v", err)
+		fail("%v", err)
 	}
 	defer response.Body.Close()
 	var messages []messageRow
@@ -393,12 +465,70 @@ func cmdWhoami() {
 	fmt.Println(config.Email)
 }
 
+func cmdLogin(args []string) {
+	fs := flag.NewFlagSet("login", flag.ExitOnError)
+	fs.Parse(args)
+	email := fs.Arg(0)
+	if email == "" {
+		var config userConfig
+		_ = readJSONFile(configPath, &config)
+		email = config.Email
+	}
+	if email == "" {
+		fail("usage: ank login EMAIL (or run with a registered -config)")
+	}
+	domain := ank.DomainOf(email)
+	entry, ok := loadDomains()[domain]
+	if !ok || entry.Authelia == "" {
+		fail("no Authelia URL for %s in ~/.ank/domains.json (add \"authelia\" to the domain entry)", domain)
+	}
+	username := usernameOf(email)
+	fmt.Printf("logging in to %s as %s (portal: %s)\n", domain, username, entry.Authelia)
+	fmt.Print("Password: ")
+	password, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println()
+	if err != nil {
+		fail("password prompt failed: %v", err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"username":       username,
+		"password":       string(password),
+		"keepMeSignedIn": true,
+	})
+	if err != nil {
+		fail("%v", err)
+	}
+	resp, err := apiHTTP.Post(entry.Authelia+"/api/firstfactor", "application/json", bytes.NewReader(body))
+	if err != nil {
+		fail("Authelia unreachable: %v", err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Status string `json:"status"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != http.StatusOK || out.Status != "OK" {
+		fail("login failed (HTTP %d, status %q) — check the password; if this account requires a second factor, use the portal at %s",
+			resp.StatusCode, out.Status, entry.Authelia)
+	}
+	cookies := resp.Cookies()
+	if len(cookies) == 0 {
+		fail("portal returned no session cookie")
+	}
+	path := sessionPath(domain, usernameOf(email))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		fail("%v", err)
+	}
+	writeFile(path, session{Name: cookies[0].Name, Value: cookies[0].Value})
+	fmt.Println("logged in")
+}
+
 func main() {
 	flag.StringVar(&configPath, "config", filepath.Join(ankDir, "config.json"), "config file path")
 	flag.Parse()
 	rest := flag.Args()
 	if len(rest) < 1 {
-		fail("usage: ank [-config PATH] <register|send|read|whoami>")
+		fail("usage: ank [-config PATH] <register|send|read|login|whoami>")
 	}
 	args := rest[1:]
 	switch rest[0] {
@@ -408,6 +538,8 @@ func main() {
 		cmdSend(args)
 	case "read":
 		cmdRead(args)
+	case "login":
+		cmdLogin(args)
 	case "whoami":
 		cmdWhoami()
 	default:

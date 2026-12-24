@@ -13,8 +13,8 @@ mkdir -p "$SANDBOX/.ank"
 trap 'rm -rf "$SANDBOX"' EXIT
 cat >"$SANDBOX/.ank/domains.json" <<'EOF'
 {
-  "company1.com": {"server": "http://localhost:8000", "kt": "http://localhost:8001", "kt_public_key": "RioFD1jyqcbnscPLVITWuu7PzzsverdsO7zcrbipkN8="},
-  "company2.org": {"server": "http://localhost:9000", "kt": "http://localhost:9001", "kt_public_key": "4nDvQl4RcuH+GcMdRTUfclVGx2mqCSVtcORHfe8jzlc="}
+  "company1.com": {"server": "http://localhost:8000", "kt": "http://localhost:8001", "kt_public_key": "OBRw0FmkPQr5KjKq7w5Th9sXDzwyF6xvggSjE5bEtE0="},
+  "company2.org": {"server": "http://localhost:9000", "kt": "http://localhost:9001", "kt_public_key": "Bst9NJ1Tp5MnEMtny9SNFTzhaf56MYaTghSq7BlCxpc="}
 }
 EOF
 export HOME="$SANDBOX"
@@ -45,20 +45,20 @@ MSG_BA="ba-$(date +%s)-$$"
 ALICE_CFG="$SANDBOX/alice.json"
 BOB_CFG="$SANDBOX/bob.json"
 
-"$ANK" -config "$ALICE_CFG" register alice@company1.com >/dev/null
-"$ANK" -config "$BOB_CFG" register bob@company2.org >/dev/null
-check "register alice and bob" "bob@company2.org" "$("$ANK" -config "$BOB_CFG" whoami)"
+"$ANK" -config "$ALICE_CFG" register itest-alice@company1.com >/dev/null
+"$ANK" -config "$BOB_CFG" register itest-bob@company2.org >/dev/null
+check "register alice and bob" "itest-bob@company2.org" "$("$ANK" -config "$BOB_CFG" whoami)"
 
-"$ANK" -config "$ALICE_CFG" send --to bob@company2.org --message "$MSG_AB" >/dev/null
+"$ANK" -config "$ALICE_CFG" send --to itest-bob@company2.org --message "$MSG_AB" >/dev/null
 out=$("$ANK" -config "$BOB_CFG" read)
-check "alice -> bob delivered and verified" "alice@company1.com (verified): $MSG_AB" "$out"
+check "alice -> bob delivered and verified" "itest-alice@company1.com (verified): $MSG_AB" "$out"
 
 lines=$(printf '%s\n' "$out" | grep -c .)
 check "default read shows only latest message" "^1$" "$lines"
 
 today=$(date -u +%Y-%m-%d)
 out=$("$ANK" -config "$BOB_CFG" read -range "$today,$today")
-check "read -range includes today" "alice@company1.com (verified): $MSG_AB" "$out"
+check "read -range includes today" "itest-alice@company1.com (verified): $MSG_AB" "$out"
 out=$("$ANK" -config "$BOB_CFG" read -range "2000-01-01,2000-01-02")
 check "read -range excludes other days" "no messages" "$out"
 
@@ -69,13 +69,13 @@ check "read -range rejects malformed range" "range must be START,END" "$err"
 
 BADPIN_HOME="$SANDBOX/badpin"
 mkdir -p "$BADPIN_HOME/.ank"
-sed 's/RioFD1jyqcbnscPLVITWuu7PzzsverdsO7zcrbipkN8=/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/' "$SANDBOX/.ank/domains.json" >"$BADPIN_HOME/.ank/domains.json"
+sed 's/OBRw0FmkPQr5KjKq7w5Th9sXDzwyF6xvggSjE5bEtE0=/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/' "$SANDBOX/.ank/domains.json" >"$BADPIN_HOME/.ank/domains.json"
 out=$(HOME="$BADPIN_HOME" "$ANK" -config "$BOB_CFG" read)
-check "wrong KT pin downgrades to unverified" "alice@company1.com (unverified): $MSG_AB" "$out"
+check "wrong KT pin downgrades to unverified" "itest-alice@company1.com (unverified): $MSG_AB" "$out"
 
-"$ANK" -config "$BOB_CFG" send --to alice@company1.com --message "$MSG_BA" >/dev/null
+"$ANK" -config "$BOB_CFG" send --to itest-alice@company1.com --message "$MSG_BA" >/dev/null
 out=$("$ANK" -config "$ALICE_CFG" read)
-check "bob -> alice delivered and verified" "bob@company2.org (verified): $MSG_BA" "$out"
+check "bob -> alice delivered and verified" "itest-bob@company2.org (verified): $MSG_BA" "$out"
 
 set +e
 err=$("$ANK" -config "$ALICE_CFG" send --to ghost@company1.com --message x 2>&1)

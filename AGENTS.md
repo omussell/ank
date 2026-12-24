@@ -17,8 +17,9 @@ End-to-end encrypted messaging prototype. Go 1.26; no CI config. README.md is th
 
 ## Gotchas
 
-- `integration-test.sh` hardcodes KT public-key pins in its generated `domains.json`; changing KT key generation or compose ports breaks it.
+- `integration-test.sh` hardcodes KT public-key pins in its generated `domains.json`; changing KT key generation or compose ports breaks it. It registers `itest-alice@company1.com`/`itest-bob@company2.org` against the *shared* KT servers — keep those identities distinct, or runs clobber real KT entries (breaks decryption for real users until re-`register`).
 - Server/KT config: port is the first CLI arg (default 8000), env `ANK_ADDR` (default 127.0.0.1) and `ANK_DB` (default `ank.db`). docker-compose passes the port via `command:` and sets the env vars.
+- Auth stack (per company, additive to the direct ports): `authelia/<company>/` (configuration.yml + users_database.yml, file backend) and `nginx/<company>/nginx.conf` (forward-auth via `auth_request`; `/keys` + `/key` are public KT routes, no auth_request). Protected apps :8443/:9443, portals :9091/:9092, all on `https://127.0.0.1` — Authelia rejects bare `localhost` as cookie domain (needs a period or IP). Test password `ank-test-password`; users alice/eve (company1), bob (company2); eve has `groups: []` (403 demo). Authelia rules: `POST /messages` bypass (open inbound delivery), group rule for everything else. Certs: `certs/` via mkcert (gitignored; `mkcert -install` for browser trust). Authelia state in `authelia/*/data/` (gitignored). CLI auth: `ank login [EMAIL]` → Authelia `/api/firstfactor`, cookie stored at `~/.ank/sessions/<domain>/<username>.json`; itest sandboxes its own domains.json and uses direct ports only.
 - Client config: `-config PATH` (default `~/.ank/config.json`); domains from `~/.ank/domains.json`, resolved via `$HOME` — override HOME to sandbox.
 - Gitignored local state: `run/` (demo configs, itest sandbox), `*.db` (`ank/ank.db` is local scratch), `bin/`, `site/`, `opencode.json`. Don't commit these.
 - `.gitmodules` references a `site/themes/...olla` submodule that doesn't exist (site/ is gitignored); ignore it.

@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://www.authelia.com/schemas/latest/json-schema/user-database.json
+# All users share the test password: ank-test-password
+users:
+  alice:
+    disabled: false
+    displayname: 'Alice'
+    password: '$argon2id$v=19$m=65536,t=3,p=4$ZxdY9LkbHFFAfuZVisrT0A$F0+0tWjbee9Nx24J7/3uo0WqRiE+J/2cxv5UjXsdpFg'
+    email: 'alice@company1.com'
+    groups:
+      - 'company1-users'
+  eve:
+    disabled: false
+    displayname: 'Eve'
+    password: '$argon2id$v=19$m=65536,t=3,p=4$ZxdY9LkbHFFAfuZVisrT0A$F0+0tWjbee9Nx24J7/3uo0WqRiE+J/2cxv5UjXsdpFg'
+    email: 'eve@company1.com'
+    groups: []

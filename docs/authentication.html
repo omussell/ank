@@ -1,0 +1,259 @@
+<!doctype html>
+
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+
+    <title>Authentication</title>
+    <meta name="description" content="Documentation for ANK">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
+        rel="stylesheet">
+
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798123756"
+        media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798123756"
+        media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798123756" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798123756"
+        media="screen" />
+
+    <script>
+        var DOCTAVE_TIMESTAMP = "1798123756";
+        var BASE_PATH = "/ank/";
+        var color = localStorage.getItem('doctave-color')
+
+        if (color === 'dark') {
+            document.getElementsByTagName('html')[0].classList.remove('light');
+            document.getElementsByTagName('html')[0].classList.add('dark');
+        } else {
+            document.getElementsByTagName('html')[0].classList.remove('dark');
+            document.getElementsByTagName('html')[0].classList.add('light');
+        }
+    </script>
+
+    <link rel="icon" type="image/svg+xml" href="/ank/assets/mention.svg">
+</head>
+
+<body>
+    <label for='menu-toggle-switch' class='menu-toggle-button'>
+        ☰
+    </label>
+    <input type="checkbox" id="menu-toggle-switch" value='0' />
+    <div class='page'>
+        <div class='header'>
+            <div class='logo'>
+                <a href="/ank/">
+                    <img src="/ank/assets/mention.svg" alt='ANK logo'></img>
+                </a>
+                <h2 class='project-name'>
+                    <a href="/ank/">
+                        ANK
+                    </a>
+                </h2>
+            </div>
+            <div class='search'>
+                <form id='search-form'>
+                    <input type='text' id='search-box' autocomplete="off" placeholder="Search..."></input>
+                    <span class='search-icon'>S</span>
+                    <ul id='search-results'></ul>
+                </form>
+            </div>
+            <div class='header-dummy-right'>
+            </div>
+        </div>
+        <div class='container'>
+            <div class='sidebar-left'>
+                <nav class='site-nav'>
+                    <ul>
+                            <li><a href="/ank/">Home</a></li>
+                            <li><a href="/ank/why">Why</a></li>
+                            <li><a href="/ank/client">Client</a></li>
+                            <li><a href="/ank/server">Server</a></li>
+                            <li><a href="/ank/key_transparency">Key Transparency</a></li>
+                            <li><a class="active" href="/ank/authentication">Authentication</a></li>
+                    </ul>
+                    <span id='light-dark-mode-switch'>
+                        <svg xmlns="http://www.w3.org/2000/svg" id="dark-mode-icon" viewBox="0 0 20 20" fill="currentColor">
+                            <path d="M17.293 13.293A8 8 0 016.707 2.707a8.001 8.001 0 1010.586 10.586z" />
+                        </svg>
+                
+                        <svg xmlns="http://www.w3.org/2000/svg" id="light-mode-icon" viewBox="0 0 20 20" fill="currentColor">
+                            <path fill-rule="evenodd" d="M10 2a1 1 0 011 1v1a1 1 0 11-2 0V3a1 1 0 011-1zm4 8a4 4 0 11-8 0 4 4 0 018 0zm-.464 4.95l.707.707a1 1 0 001.414-1.414l-.707-.707a1 1 0 00-1.414 1.414zm2.12-10.607a1 1 0 010 1.414l-.706.707a1 1 0 11-1.414-1.414l.707-.707a1 1 0 011.414 0zM17 11a1 1 0 100-2h-1a1 1 0 100 2h1zm-7 4a1 1 0 011 1v1a1 1 0 11-2 0v-1a1 1 0 011-1zM5.05 6.464A1 1 0 106.465 5.05l-.708-.707a1 1 0 00-1.414 1.414l.707.707zm1.414 8.486l-.707.707a1 1 0 01-1.414-1.414l.707-.707a1 1 0 011.414 1.414zM4 11a1 1 0 100-2H3a1 1 0 000 2h1z" clip-rule="evenodd" />
+                        </svg>
+                    </span>
+                </nav>
+            </div>
+            <div class='doctave-content'>
+                <h1 id="authentication">Authentication</h1>
+<p>Each company runs its own <a href="https://www.authelia.com/">Authelia</a> instance and NGINX reverse proxy in front of its ANK server. The proxy performs <a href="https://www.authelia.com/integration/proxies/nginx/">forward authentication</a> with NGINX <code>auth_request</code>: every request is checked against Authelia before it reaches the ANK server.</p>
+<p>The model is email-like: each company's ANK server is its mail server. Inbound delivery (<code>POST /messages</code>) is open — an Authelia <code>bypass</code> rule lets anyone drop encrypted mail for a registered recipient without an account — while mailbox reads and registration require Authelia. The ANK server itself remains auth-free; authentication happens entirely at the proxy layer. KT servers stay public directories (their security model is key pinning, not user auth) and are also served unauthenticated through the proxy (<code>/keys</code>, <code>/key</code>).</p>
+<h2 id="ports">Ports</h2>
+<table>
+<thead>
+<tr>
+<th>Service</th>
+<th>company1</th>
+<th>company2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ANK server (direct)</td>
+<td>8000</td>
+<td>9000</td>
+</tr>
+<tr>
+<td>KT server (direct)</td>
+<td>8001</td>
+<td>9001</td>
+</tr>
+<tr>
+<td>Protected app (NGINX)</td>
+<td>8443</td>
+<td>9443</td>
+</tr>
+<tr>
+<td>Authelia portal</td>
+<td>9091</td>
+<td>9092</td>
+</tr>
+</tbody>
+</table>
+<p>Everything is reached over <code>https://127.0.0.1:&lt;port&gt;</code>. Authelia requires cookie domains to contain a period or be an IP address, so bare <code>localhost</code> is not usable as the session cookie domain; <code>127.0.0.1</code> is.</p>
+<h2 id="users-and-authorization">Users and authorization</h2>
+<p>Users live in per-company YAML files (<code>authelia/&lt;company&gt;/users_database.yml</code>, file backend) and all share the test password <code>ank-test-password</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Company</th>
+<th>User</th>
+<th>Groups</th>
+<th>Access</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>company1</td>
+<td>alice</td>
+<td>company1-users</td>
+<td>allowed</td>
+</tr>
+<tr>
+<td>company1</td>
+<td>eve</td>
+<td>(none)</td>
+<td>denied (403)</td>
+</tr>
+<tr>
+<td>company2</td>
+<td>bob</td>
+<td>company2-users</td>
+<td>allowed</td>
+</tr>
+</tbody>
+</table>
+<p>Access control defaults to deny. Each company has two rules on the <code>127.0.0.1</code> cookie domain: a <code>bypass</code> for <code>POST /messages</code> (open inbound delivery) and a <code>one_factor</code> rule for the company's users group covering everything else. The two Authelia instances are fully separate: accounts, sessions (distinct cookie names <code>authelia_session_c1</code> / <code>authelia_session_c2</code>), and groups do not cross companies.</p>
+<h2 id="flow">Flow</h2>
+<ol>
+<li>Unauthenticated request to the protected port → <code>302</code> to the Authelia portal with an <code>rd</code> return URL.</li>
+<li>Login at the portal → session cookie set for <code>127.0.0.1</code> (HttpOnly, Secure, SameSite=Lax).</li>
+<li>Authenticated request → NGINX subrequest to Authelia's <code>/api/authz/auth-request</code>; on success the request is proxied to the ANK server with <code>Remote-User</code> / <code>Remote-Groups</code> headers injected.</li>
+<li>Authenticated but not authorized (eve) → <code>403</code>.</li>
+</ol>
+<pre><code class="language-bash"># Unauthenticated: redirect to the portal
+curl -sk -o /dev/null -w '%{http_code} %{redirect_url}\n' https://127.0.0.1:8443/users/x
+
+# Log in, then call the ANK API through the proxy
+curl -sk -c /tmp/jar -o /dev/null -X POST https://127.0.0.1:9091/api/firstfactor \
+  -H 'Content-Type: application/json' \
+  -d '{&quot;username&quot;:&quot;alice&quot;,&quot;password&quot;:&quot;ank-test-password&quot;,&quot;keepMeSignedIn&quot;:true}'
+curl -sk -b /tmp/jar https://127.0.0.1:8443/users/&lt;email_hash&gt;
+</code></pre>
+<h3 id="cli-login">CLI login</h3>
+<p>The ANK CLI logs in against the same portal API (<code>POST /api/firstfactor</code>, username derived from the config email or given explicitly) and stores the session cookie per company and user:</p>
+<pre><code class="language-bash">ank -config ~/.ank/config.json login   # username from the config email
+ank login bob@company2.org             # or an explicit address
+ank -config ~/.ank/config.json read    # cookie attached automatically
+</code></pre>
+<p>Sessions live in <code>~/.ank/sessions/&lt;domain&gt;/&lt;username&gt;.json</code>. <code>~/.ank/domains.json</code> points each domain at the protected app (<code>server</code>: <code>https://127.0.0.1:8443</code> / <code>:9443</code>), the Authelia portal (<code>authelia</code>), and the public KT (<code>kt</code>). The CLI never implements MFA itself: if an account enrolls a second factor, Authelia's response is surfaced and the portal handles the rest. Redirects are not followed — a <code>302</code>/<code>401</code> becomes &quot;not authenticated — run: ank login&quot;, <code>403</code> becomes &quot;access denied by authorization policy&quot;.</p>
+<h2 id="tls-and-local-state">TLS and local state</h2>
+<ul>
+<li>Certificates are generated with <a href="https://mkcert.dev/">mkcert</a> for <code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code> into <code>certs/</code> (gitignored) and used by both NGINX and Authelia (<code>server.tls</code>). Run <code>mkcert -install</code> once so browsers trust the local CA.</li>
+<li>Authelia state (SQLite database, notification file) lives in <code>authelia/&lt;company&gt;/data/</code> (gitignored). Sessions are in-memory; restarting Authelia logs everyone out.</li>
+<li>All secrets in <code>authelia/&lt;company&gt;/configuration.yml</code> (session, JWT, storage encryption) are throwaway dev values.</li>
+<li>The ANK CLI authenticates via <code>ank login</code> (above); the integration test sandboxes its own <code>domains.json</code> and keeps using the direct ANK/KT ports, which remain unauthenticated.</li>
+</ul>
+            </div>
+            <div class='sidebar-right'>
+                <div class='page-nav' id='page-nav'>
+                    <p class='page-nav-header'>On this page</p>
+                    <ul>
+                        <li class='page-nav-level-1'>
+                            <a href='#authentication'>Authentication</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#ports'>Ports</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#users-and-authorization'>Users and authorization</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#flow'>Flow</a>
+                        </li>
+                        <li class='page-nav-level-3'>
+                            <a href='#cli-login'>CLI login</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#tls-and-local-state'>TLS and local state</a>
+                        </li>
+                    </ul>
+                </div>
+            </div>
+            <div class='wave-container'>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 320">
+                    <path fill-opacity="0.35"
+                        d="M0,192L60,213.3C120,235,240,277,360,277.3C480,277,600,235,720,192C840,149,960,107,1080,122.7C1200,139,1320,213,1380,250.7L1440,288L1440,320L1380,320C1320,320,1200,320,1080,320C960,320,840,320,720,320C600,320,480,320,360,320C240,320,120,320,60,320L0,320Z">
+                    </path>
+                    <path fill-opacity="0.5"
+                        d="M0,160L60,181.3C120,203,240,245,360,229.3C480,213,600,139,720,138.7C840,139,960,213,1080,229.3C1200,245,1320,203,1380,181.3L1440,160L1440,320L1380,320C1320,320,1200,320,1080,320C960,320,840,320,720,320C600,320,480,320,360,320C240,320,120,320,60,320L0,320Z">
+                    </path>
+                    <path fill-opacity="0.2"
+                        d="M0,224L60,197.3C120,171,240,117,360,117.3C480,117,600,171,720,186.7C840,203,960,181,1080,186.7C1200,192,1320,224,1380,240L1440,256L1440,320L1380,320C1320,320,1200,320,1080,320C960,320,840,320,720,320C600,320,480,320,360,320C240,320,120,320,60,320L0,320Z">
+                    </path>
+                </svg>
+                <p>Powered by <a href='https://cli.doctave.com' target='_blank'>Doctave</a></p>
+            </div>
+        </div>
+    </div>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798123756"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798123756"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798123756"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798123756"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798123756"></script>
+
+    <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
+
+    <script>
+        // Don't reset scrolling on livereload
+        window.addEventListener('scroll', function () {
+            localStorage.setItem('doctave-scrollPosition', window.scrollY);
+
+            dragRightMenu();
+        }, false);
+
+        window.addEventListener('load', function () {
+            if (localStorage.getItem('doctave-scrollPosition') !== null)
+                window.scrollTo(0, localStorage.getItem('doctave-scrollPosition'));
+
+            document.getElementById('menu-toggle-switch').addEventListener('change', function (e) {
+                disableScrollifMenuOpen();
+            });
+        }, false);
+    </script>
+</body>
+
+</html>

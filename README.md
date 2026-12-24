@@ -55,6 +55,10 @@ Output:
 [2026-12-21T16:04:16Z] alice@company1.com (verified): hey bob
 ```
 
+## Authentication
+
+Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on `https://127.0.0.1:8443` (company1) and `https://127.0.0.1:9443` (company2), portals on `:9091`/`:9092`. Test users all share the password `ank-test-password` (alice/eve on company1, bob on company2). The CLI logs in with `ank login` and talks to the protected ports; inbound `POST /messages` and the KT routes stay open, and the integration test keeps using the direct ANK/KT ports. See [Authentication](https://omussell.github.io/ank/authentication/) for the full setup.
+
 ## Building
 
 - Go binaries (1.26+): `cd ank && go build ./...` — entry points are `./client`, `./server`, `./key_transparency`.

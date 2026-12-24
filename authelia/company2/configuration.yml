@@ -1,0 +1,55 @@
+# Authelia for company2.org (localhost test setup: portal on :9092, app proxied by nginx on :9443).
+# Dev-only secrets; regenerate for anything real.
+
+theme: 'dark'
+
+server:
+  endpoints:
+    authz:
+      auth-request:
+        implementation: 'AuthRequest'
+  tls:
+    key: '/certs/localhost-key.pem'
+    certificate: '/certs/localhost.pem'
+
+authentication_backend:
+  file:
+    path: '/config/users_database.yml'
+    watch: true
+
+access_control:
+  default_policy: 'deny'
+  rules:
+    # Open inbound delivery (email-like: anyone can drop encrypted mail for a
+    # registered recipient). Mailbox reads and registration require auth.
+    - domain: '127.0.0.1'
+      methods: ['POST']
+      resources: ['^/messages$']
+      policy: 'bypass'
+    - domain: '127.0.0.1'
+      subject: 'group:company2-users'
+      policy: 'one_factor'
+
+session:
+  secret: '640b22218f92f8aceebd62b04c112d9fec4a0d524b2e7fcb818530d7b840ec39'
+  cookies:
+    - name: 'authelia_session_c2'
+      domain: '127.0.0.1'
+      authelia_url: 'https://127.0.0.1:9092'
+      default_redirection_url: 'https://127.0.0.1:9443'
+
+storage:
+  encryption_key: '51e8623d4829907775ad43a0d0af427478bc7f4a3cb72269c8eeaad67dd9f7c1'
+  local:
+    path: '/data/db.sqlite3'
+
+notifier:
+  filesystem:
+    filename: '/data/notification.txt'
+
+identity_validation:
+  reset_password:
+    jwt_secret: '2609d88d1d7f61fc436360388674f79cad32367ddb638927cac1439aa2fda96e'
+
+ntp:
+  disable_startup_check: true

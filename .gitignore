@@ -18,6 +18,8 @@ bin/
 # Local run state and databases
 run/
 *.db
+certs/
+authelia/*/data/
 
 # Tooling
 .zvec-grep/

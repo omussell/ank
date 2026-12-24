@@ -8,3 +8,4 @@ navigation:
   - path: content/client.md
   - path: content/server.md
   - path: content/key_transparency.md
+  - path: content/authentication.md
