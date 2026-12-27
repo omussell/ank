@@ -1,5 +1,7 @@
 # ANK
 
+<img src="logo.svg" alt="ank" width="120">
+
 Ank, named after ankylosaurus, armoured dinosaur
 
 End-to-end encrypted messaging
