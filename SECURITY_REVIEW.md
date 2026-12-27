@@ -42,13 +42,13 @@ Review of the current implementation (client, server, KT, nginx/Authelia stack),
 
 10. `box.Seal` panics on low-order points (client/main.go:134) — a malicious KT entry crashes the sender; validate instead.
 
-    **Status: fixed.** Sealed box now uses `box.SealAnonymous`/`box.OpenAnonymous`, which error (not panic) on low-order recipient keys; 32-byte key-length checks added.
+    **Status: fixed.** Message crypto now uses `crypto/hpke` (DHKEM-X25519), which rejects low-order/invalid recipient keys with an error instead of panicking; 32-byte key-length checks added.
 
 11. No dedup/ack — server can drop, duplicate, or reorder messages (inherent to store-and-forward, but worth documenting).
 
 ## What's solid
 
-- End-to-end encryption with AEAD (NaCl box / sealed box); plaintext never reaches the server.
+- End-to-end encryption with AEAD (HPKE: DHKEM-X25519 + HKDF-SHA256 + ChaCha20-Poly1305); plaintext never reaches the server.
 - Server-side per-user mailbox isolation (when accessed through the proxy).
 - Sender verification via KT lookup + ed25519 signature pinning at read time.
 - Sender anonymity at the crypto layer (ephemeral keypair per send).

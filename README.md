@@ -17,7 +17,7 @@ Each domain runs two services:
 
 The client (`ank` CLI) assumes one user per config file. By default it uses `~/.ank/config.json` (email address plus key material); a `-config PATH` flag selects a different config file, which is how multiple clients are run at the same time. Domain endpoints come from `~/.ank/domains.json`, mapping each domain to its `{server, kt}` URLs (a stand-in for the target DNS A records).
 
-All identifiers are `blake3(email)`. A message is a sealed envelope `{from, sender_pub, body}`, encrypted to the recipient's KT-published public key with an ephemeral X25519 key (nacl/box). On read, the recipient decrypts and compares the envelope's `sender_pub` against the sender domain's KT entry, printing `(verified)` or `(unverified)`. This proves the key is the one published, not private-key possession — there is no authentication or signing yet.
+All identifiers are `blake3(email)`. A message is a sealed envelope `{from, sender_pub, body}`, encrypted to the recipient's KT-published public key with HPKE (DHKEM-X25519 + HKDF-SHA256 + ChaCha20-Poly1305), context-bound to the recipient's email hash. On read, the recipient decrypts and compares the envelope's `sender_pub` against the sender domain's KT entry — whose ed25519 signature is verified against a pinned KT key — printing `(verified)` or `(unverified)`. This proves the key is the one published, not private-key possession.
 
 ## Example: alice@company1.com sends to bob@company2.org
 

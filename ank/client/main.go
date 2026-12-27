@@ -3,7 +3,8 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"crypto/rand"
+	"crypto/ecdh"
+	"crypto/hpke"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,13 +18,19 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ed25519"
-	"golang.org/x/crypto/nacl/box"
 	"golang.org/x/term"
 
 	"ank/internal/ank"
 )
 
 var ankDir = filepath.Join(os.Getenv("HOME"), ".ank")
+
+// Message crypto: HPKE ciphersuite DHKEM(X25519, HKDF-SHA256) + ChaCha20-Poly1305.
+var (
+	hpkeKEM  = hpke.DHKEM(ecdh.X25519())
+	hpkeKDF  = hpke.HKDFSHA256()
+	hpkeAEAD = hpke.ChaCha20Poly1305()
+)
 
 type domainConfig struct {
 	Server      string `json:"server"`
@@ -123,7 +130,7 @@ func endpoint(domains map[string]domainConfig, domain, kind string) string {
 	return url
 }
 
-func encryptTo(publicKeyB64, plaintext string) (string, error) {
+func encryptTo(publicKeyB64, info, plaintext string) (string, error) {
 	recipient, err := base64.StdEncoding.DecodeString(publicKeyB64)
 	if err != nil {
 		return "", err
@@ -131,50 +138,48 @@ func encryptTo(publicKeyB64, plaintext string) (string, error) {
 	if len(recipient) != 32 {
 		return "", fmt.Errorf("recipient public key must be 32 bytes")
 	}
-	var recipientKey [32]byte
-	copy(recipientKey[:], recipient)
-	sealed, err := box.SealAnonymous(nil, []byte(plaintext), &recipientKey, rand.Reader)
+	pub, err := hpkeKEM.NewPublicKey(recipient)
+	if err != nil {
+		return "", fmt.Errorf("recipient public key invalid: %w", err)
+	}
+	sealed, err := hpke.Seal(pub, hpkeKDF, hpkeAEAD, []byte(info), []byte(plaintext))
 	if err != nil {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-func decrypt(publicKeyB64, privateKeyB64, ciphertextB64 string) (string, error) {
+func decrypt(info, privateKeyB64, ciphertextB64 string) (string, error) {
 	private, err := base64.StdEncoding.DecodeString(privateKeyB64)
 	if err != nil {
 		return "", err
 	}
-	public, err := base64.StdEncoding.DecodeString(publicKeyB64)
+	if len(private) != 32 {
+		return "", fmt.Errorf("private key must be 32 bytes")
+	}
+	priv, err := hpkeKEM.NewPrivateKey(private)
 	if err != nil {
 		return "", err
 	}
-	if len(private) != 32 || len(public) != 32 {
-		return "", fmt.Errorf("keypair must be 32 bytes each")
-	}
-	var privateKey [32]byte
-	copy(privateKey[:], private)
-	var publicKey [32]byte
-	copy(publicKey[:], public)
 	ciphertext, err := base64.StdEncoding.DecodeString(ciphertextB64)
 	if err != nil {
 		return "", err
 	}
-	plaintext, ok := box.OpenAnonymous(nil, ciphertext, &publicKey, &privateKey)
-	if !ok {
+	plaintext, err := hpke.Open(priv, hpkeKDF, hpkeAEAD, []byte(info), ciphertext)
+	if err != nil {
 		return "", fmt.Errorf("decryption failed")
 	}
 	return string(plaintext), nil
 }
 
-// decryptWithKeyring tries the active keypair first, then retired keyring
+// decryptWithKeyring tries the active key first, then retired keyring
 // entries, so messages encrypted before a rotation stay readable.
-func decryptWithKeyring(config userConfig, ciphertextB64 string) (string, error) {
-	if plaintext, err := decrypt(config.PublicKey, config.PrivateKey, ciphertextB64); err == nil {
+func decryptWithKeyring(config userConfig, info, ciphertextB64 string) (string, error) {
+	if plaintext, err := decrypt(info, config.PrivateKey, ciphertextB64); err == nil {
 		return plaintext, nil
 	}
 	for _, k := range config.Keyring {
-		if plaintext, err := decrypt(k.PublicKey, k.PrivateKey, ciphertextB64); err == nil {
+		if plaintext, err := decrypt(info, k.PrivateKey, ciphertextB64); err == nil {
 			return plaintext, nil
 		}
 	}
@@ -326,14 +331,18 @@ func cmdRegister(args []string) {
 	var config userConfig
 	_ = readJSONFile(configPath, &config)
 	if config.Email != email || config.PrivateKey == "" {
-		publicKey, privateKey, err := box.GenerateKey(rand.Reader)
+		priv, err := hpkeKEM.GenerateKey()
 		if err != nil {
 			fail("key generation failed: %v", err)
 		}
+		privBytes, err := priv.Bytes()
+		if err != nil {
+			fail("key serialization failed: %v", err)
+		}
 		config = userConfig{
 			Email:      email,
-			PrivateKey: base64.StdEncoding.EncodeToString(privateKey[:]),
-			PublicKey:  base64.StdEncoding.EncodeToString(publicKey[:]),
+			PrivateKey: base64.StdEncoding.EncodeToString(privBytes),
+			PublicKey:  base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()),
 		}
 	}
 	publicKeyB64 := config.PublicKey
@@ -395,7 +404,7 @@ func cmdSend(args []string) {
 	if err != nil {
 		fail("%v", err)
 	}
-	ciphertext, err := encryptTo(recipient.PublicKey, string(payload))
+	ciphertext, err := encryptTo(recipient.PublicKey, ank.EmailHash(*to), string(payload))
 	if err != nil {
 		fail("encryption failed: %v", err)
 	}
@@ -475,7 +484,7 @@ func cmdRead(args []string) {
 		return
 	}
 	for _, m := range selected {
-		plaintext, err := decryptWithKeyring(config, m.Ciphertext)
+		plaintext, err := decryptWithKeyring(config, ank.EmailHash(config.Email), m.Ciphertext)
 		if err != nil {
 			fmt.Printf("[%s] <undecryptable>\n", m.CreatedAt)
 			continue
@@ -508,11 +517,15 @@ func cmdRotate(args []string) {
 	}
 	kt := endpoint(domains, domain, "kt")
 
-	publicKey, privateKey, err := box.GenerateKey(rand.Reader)
+	priv, err := hpkeKEM.GenerateKey()
 	if err != nil {
 		fail("key generation failed: %v", err)
 	}
-	newPub := base64.StdEncoding.EncodeToString(publicKey[:])
+	privBytes, err := priv.Bytes()
+	if err != nil {
+		fail("key serialization failed: %v", err)
+	}
+	newPub := base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes())
 
 	response, err := apiRequest("POST", kt+"/keys", map[string]string{"email": config.Email, "public_key": newPub}, config.Email, domain)
 	if err != nil {
@@ -532,7 +545,7 @@ func cmdRotate(args []string) {
 		RotatedAt:  time.Now().UTC().Format(time.RFC3339),
 	})
 	config.PublicKey = newPub
-	config.PrivateKey = base64.StdEncoding.EncodeToString(privateKey[:])
+	config.PrivateKey = base64.StdEncoding.EncodeToString(privBytes)
 	writeFile(configPath, config)
 	fmt.Println("rotated key; messages sent before rotation stay readable from the keyring")
 }

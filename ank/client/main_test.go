@@ -7,23 +7,30 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ed25519"
-	"golang.org/x/crypto/nacl/box"
 
 	"ank/internal/ank"
 )
 
+func generateKeyPair(t *testing.T) (publicB64, privateB64 string) {
+	t.Helper()
+	priv, err := hpkeKEM.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privBytes, err := priv.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()), base64.StdEncoding.EncodeToString(privBytes)
+}
+
 func TestEncryptDecryptRoundtrip(t *testing.T) {
-	public, private, err := box.GenerateKey(rand.Reader)
+	publicB64, privateB64 := generateKeyPair(t)
+	ciphertext, err := encryptTo(publicB64, "info", "hello ank")
 	if err != nil {
 		t.Fatal(err)
 	}
-	publicB64 := base64.StdEncoding.EncodeToString(public[:])
-	privateB64 := base64.StdEncoding.EncodeToString(private[:])
-	ciphertext, err := encryptTo(publicB64, "hello ank")
-	if err != nil {
-		t.Fatal(err)
-	}
-	plaintext, err := decrypt(publicB64, privateB64, ciphertext)
+	plaintext, err := decrypt("info", privateB64, ciphertext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,29 +40,34 @@ func TestEncryptDecryptRoundtrip(t *testing.T) {
 }
 
 func TestDecryptWithWrongKeyFails(t *testing.T) {
-	public, _, err := box.GenerateKey(rand.Reader)
+	publicB64, _ := generateKeyPair(t)
+	_, wrongPrivateB64 := generateKeyPair(t)
+	ciphertext, err := encryptTo(publicB64, "info", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, wrong, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ciphertext, err := encryptTo(base64.StdEncoding.EncodeToString(public[:]), "secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := decrypt(base64.StdEncoding.EncodeToString(public[:]), base64.StdEncoding.EncodeToString(wrong[:]), ciphertext); err == nil {
+	if _, err := decrypt("info", wrongPrivateB64, ciphertext); err == nil {
 		t.Fatal("expected decryption failure with wrong key")
+	}
+}
+
+func TestDecryptWithWrongInfoFails(t *testing.T) {
+	publicB64, privateB64 := generateKeyPair(t)
+	ciphertext, err := encryptTo(publicB64, "recipient-a", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decrypt("recipient-b", privateB64, ciphertext); err == nil {
+		t.Fatal("expected decryption failure with wrong info binding")
 	}
 }
 
 func TestEncryptRejectsLowOrderKey(t *testing.T) {
 	lowOrder := make([]byte, 32)
-	if _, err := encryptTo(base64.StdEncoding.EncodeToString(lowOrder), "hello"); err == nil {
+	if _, err := encryptTo(base64.StdEncoding.EncodeToString(lowOrder), "info", "hello"); err == nil {
 		t.Fatal("expected error for low-order recipient key")
 	}
-	if _, err := encryptTo(base64.StdEncoding.EncodeToString([]byte{1, 2, 3}), "hello"); err == nil {
+	if _, err := encryptTo(base64.StdEncoding.EncodeToString([]byte{1, 2, 3}), "info", "hello"); err == nil {
 		t.Fatal("expected error for short recipient key")
 	}
 }
@@ -135,28 +147,22 @@ func TestVerifyKTSignature(t *testing.T) {
 }
 
 func TestDecryptWithKeyring(t *testing.T) {
-	oldPub, oldPriv, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	newPub, newPriv, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ciphertext, err := encryptTo(base64.StdEncoding.EncodeToString(oldPub[:]), "old mail")
+	oldPublicB64, oldPrivateB64 := generateKeyPair(t)
+	newPublicB64, newPrivateB64 := generateKeyPair(t)
+	ciphertext, err := encryptTo(oldPublicB64, "info", "old mail")
 	if err != nil {
 		t.Fatal(err)
 	}
 	config := userConfig{
 		Email:      "alice@company1.com",
-		PublicKey:  base64.StdEncoding.EncodeToString(newPub[:]),
-		PrivateKey: base64.StdEncoding.EncodeToString(newPriv[:]),
+		PublicKey:  newPublicB64,
+		PrivateKey: newPrivateB64,
 		Keyring: []retiredKey{{
-			PublicKey:  base64.StdEncoding.EncodeToString(oldPub[:]),
-			PrivateKey: base64.StdEncoding.EncodeToString(oldPriv[:]),
+			PublicKey:  oldPublicB64,
+			PrivateKey: oldPrivateB64,
 		}},
 	}
-	plaintext, err := decryptWithKeyring(config, ciphertext)
+	plaintext, err := decryptWithKeyring(config, "info", ciphertext)
 	if err != nil || plaintext != "old mail" {
 		t.Fatalf("keyring fallback failed: %v %q", err, plaintext)
 	}
