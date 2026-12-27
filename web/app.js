@@ -205,28 +205,101 @@ async function verifySender(from, senderPub) {
   }
 }
 
+let messages = [];
+let selected = null; // ciphertext of the message open in the detail pane
+
 async function refreshInbox() {
   const hash = go("ankEmailHash", session.email);
   const r = await api("GET", origin(session.email) + "/messages/" + hash);
   if (!r.ok) throw new Error("inbox fetch failed: " + r.status);
-  const rows = await r.json();
-  const ul = $("msgs");
-  ul.innerHTML = "";
-  if (!rows.length) {
-    ul.innerHTML = "<li>no messages</li>";
-    return;
-  }
-  for (const m of rows.reverse()) {
-    const li = document.createElement("li");
+  const rows = (await r.json()).reverse();
+  messages = rows.map((m) => {
     try {
       const env = JSON.parse(decryptWithKeyring(m.ciphertext, hash));
-      const st = await verifySender(env.from, env.sender_pub);
-      li.textContent = "[" + m.created_at + "] " + env.from + " (" + st + "): " + env.body;
+      return {
+        key: m.ciphertext,
+        created_at: m.created_at,
+        from: env.from,
+        pub: env.sender_pub,
+        body: env.body,
+        verified: undefined,
+      };
     } catch {
-      li.textContent = "[" + m.created_at + "] <undecryptable>";
+      return { key: m.ciphertext, created_at: m.created_at, from: "<undecryptable>", pub: null, body: null, verified: undefined };
     }
+  });
+  renderList();
+  renderDetail();
+}
+
+function renderList() {
+  const ul = $("msgs");
+  ul.innerHTML = "";
+  if (!messages.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "no messages";
+    ul.appendChild(li);
+    return;
+  }
+  for (const m of messages) {
+    const li = document.createElement("li");
+    if (m.key === selected) li.className = "sel";
+    const from = document.createElement("span");
+    from.className = "from";
+    from.textContent = m.from;
+    const dt = document.createElement("span");
+    dt.className = "date";
+    dt.textContent = m.created_at;
+    const snip = document.createElement("span");
+    snip.className = "snippet";
+    snip.textContent = m.body || "(undecryptable)";
+    li.append(from, dt, snip);
+    li.addEventListener("click", () => {
+      selected = m.key;
+      renderList();
+      renderDetail();
+    });
     ul.appendChild(li);
   }
+}
+
+async function renderDetail() {
+  const v = $("msg-view");
+  const m = messages.find((x) => x.key === selected);
+  v.innerHTML = "";
+  if (!m) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "Select a message.";
+    v.appendChild(p);
+    return;
+  }
+  const h = document.createElement("header");
+  const from = document.createElement("strong");
+  from.textContent = m.from;
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  const dt = document.createElement("span");
+  dt.className = "date";
+  dt.textContent = m.created_at;
+  h.append(from, badge, dt);
+  const p = document.createElement("p");
+  p.className = "body";
+  p.textContent = m.body === null ? "(undecryptable)" : m.body;
+  v.append(h, p);
+  if (m.body === null) {
+    badge.textContent = "undecryptable";
+    badge.classList.add("bad");
+    return;
+  }
+  if (m.verified === undefined) {
+    badge.textContent = "checking…";
+    m.verified = await verifySender(m.from, m.pub);
+  }
+  if (m.key !== selected) return;
+  badge.textContent = m.verified;
+  badge.classList.add(m.verified === "verified" ? "ok" : "bad");
 }
 
 async function initWasm() {
