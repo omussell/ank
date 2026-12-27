@@ -275,11 +275,14 @@ function resetCompose() {
   replyTo = null;
 }
 
+function closeCompose() {
+  $("compose-form").hidden = true;
+  resetCompose();
+}
+
 // renderChain stacks the replied-to message and its ancestors below the
-// draft, walking reply_to links, so the compose box reads as a thread.
-function renderChain(m) {
-  const el = $("chain");
-  el.innerHTML = "";
+// draft or message body, walking reply_to links, so it reads as a thread.
+function renderChain(el, m) {
   const blocks = [];
   let cur = m;
   for (let depth = 0; cur && depth < 20; depth++) {
@@ -306,11 +309,13 @@ function renderChain(m) {
 }
 
 function prefillCompose(m, reply) {
+  $("compose-form").hidden = false;
   if (reply) {
     $("cm-to").value = m.from;
     $("cm-body").value = "";
     replyTo = m.key;
-    renderChain(m);
+    $("chain").innerHTML = "";
+    renderChain($("chain"), m);
     $("cm-body").focus();
   } else {
     $("cm-to").value = "";
@@ -359,6 +364,7 @@ async function renderDetail() {
   p.className = "body";
   p.textContent = m.body === null ? "(undecryptable)" : m.body;
   v.append(h, p);
+  if (m.replyTo) renderChain(v, m);
   if (m.body === null) {
     badge.textContent = "undecryptable";
     badge.classList.add("bad");
@@ -440,11 +446,19 @@ window.addEventListener("DOMContentLoaded", async () => {
     try {
       await send($("cm-to").value.trim().toLowerCase(), $("cm-body").value, replyTo);
       status("sent");
-      resetCompose();
+      closeCompose();
     } catch (e) {
       status(e.message, true);
     }
   });
+
+  $("compose-open").addEventListener("click", () => {
+    resetCompose();
+    $("compose-form").hidden = false;
+    $("cm-to").focus();
+  });
+
+  $("compose-cancel").addEventListener("click", closeCompose);
 
   $("refresh").addEventListener("click", async () => {
     try {
