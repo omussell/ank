@@ -1,0 +1,313 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+
+// Call a wasm-exported function; the Go side reports errors via
+// window.ankLastError, which this turns into a thrown Error.
+function go(name, ...args) {
+  window.ankLastError = null;
+  const r = window[name](...args);
+  if (window.ankLastError) {
+    const m = window.ankLastError;
+    window.ankLastError = null;
+    throw new Error(m);
+  }
+  return r;
+}
+
+const domainOf = (email) => (email.split("@")[1] || "").toLowerCase();
+
+let session = null; // { email, cfg } — cfg is null until registered
+
+function loadCfg(email) {
+  try {
+    return JSON.parse(localStorage.getItem("ank:" + email));
+  } catch {
+    return null;
+  }
+}
+
+function saveCfg(email, cfg) {
+  localStorage.setItem("ank:" + email, JSON.stringify(cfg));
+}
+
+function status(msg, isError) {
+  const el = $("status");
+  el.textContent = msg || "";
+  el.className = isError ? "error" : "ok";
+}
+
+function origin(email) {
+  const entry = ANK_DOMAINS[domainOf(email)];
+  if (!entry) throw new Error("no config for domain " + domainOf(email));
+  return entry.origin;
+}
+
+// Same-origin calls carry the Authelia session cookie; a proxy 302 (or 401)
+// means the session is gone. Cross-origin calls are credentials-free by
+// fetch default and only ever hit public endpoints.
+async function api(method, url, body) {
+  const init = { method, credentials: "same-origin", redirect: "manual" };
+  if (body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  const r = await fetch(url, init);
+  if (r.type === "opaqueredirect" || r.status === 401) {
+    throw new Error("not logged in — sign in again");
+  }
+  return r;
+}
+
+async function doLogin(email, password, totp) {
+  const username = email.split("@")[0];
+  const r = await fetch("/authelia/api/firstfactor", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password, keepMeSignedIn: true }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (r.status !== 200 || j.status !== "OK") {
+    throw new Error("login failed — check the password");
+  }
+  const probe = await fetch("/authelia/api/secondfactor/totp");
+  if (probe.status === 404) return;
+  if (probe.status !== 200) throw new Error("second-factor check failed (" + probe.status + ")");
+  if (!totp) {
+    $("totp-row").hidden = false;
+    throw new Error("enter your TOTP code and log in again");
+  }
+  const r2 = await fetch("/authelia/api/secondfactor/totp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: totp }),
+  });
+  if (r2.status !== 200) {
+    throw new Error("TOTP rejected — codes rotate every 30s and cannot be reused");
+  }
+}
+
+async function enterApp(email) {
+  session = { email, cfg: loadCfg(email) };
+  $("login").hidden = true;
+  $("app").hidden = false;
+  $("logout").hidden = false;
+  $("who").textContent = email;
+  const entry = ANK_DOMAINS[domainOf(email)];
+  if (entry) {
+    $("portal-link").href = entry.portal;
+    $("portal-link").hidden = false;
+  }
+  renderIdentity();
+  try {
+    await refreshInbox();
+  } catch (e) {
+    status(e.message, true);
+  }
+}
+
+function renderIdentity() {
+  const has = !!session.cfg;
+  $("register").hidden = has;
+  $("rotate").hidden = !has;
+  $("pubkey").textContent = has ? session.cfg.public_key : "no key yet — register to get one";
+}
+
+// publishKey runs the KT two-step proof-of-possession flow against the
+// account's own domain (same origin as the app).
+async function publishKey(cfg) {
+  const r = await api("POST", origin(cfg.email) + "/keys", {
+    email: cfg.email,
+    public_key: cfg.public_key,
+  });
+  if (r.status !== 200) throw new Error("key transparency registration failed: " + r.status);
+  const { challenge } = await r.json();
+  const proof = go("ankOpenChallenge", cfg.private_key, challenge);
+  const r2 = await api("POST", origin(cfg.email) + "/keys/confirm", {
+    email: cfg.email,
+    public_key: cfg.public_key,
+    proof,
+  });
+  if (r2.status !== 200) throw new Error("proof-of-possession rejected: " + r2.status);
+}
+
+async function register() {
+  const keys = JSON.parse(go("ankGenerateKey"));
+  const cfg = { email: session.email, private_key: keys.private_key, public_key: keys.public_key, keyring: [] };
+  await publishKey(cfg);
+  const r = await api("POST", origin(cfg.email) + "/users", { email_hash: go("ankEmailHash", cfg.email) });
+  if (r.status !== 201 && r.status !== 409) throw new Error("server registration failed: " + r.status);
+  session.cfg = cfg;
+  saveCfg(cfg.email, cfg);
+}
+
+async function rotate() {
+  const keys = JSON.parse(go("ankGenerateKey"));
+  const next = {
+    ...session.cfg,
+    public_key: keys.public_key,
+    private_key: keys.private_key,
+    keyring: [
+      ...(session.cfg.keyring || []),
+      { public_key: session.cfg.public_key, private_key: session.cfg.private_key, rotated_at: new Date().toISOString() },
+    ],
+  };
+  await publishKey(next);
+  session.cfg = next;
+  saveCfg(next.email, next);
+}
+
+async function lookupKey(email, hash) {
+  const r = await fetch(origin(email) + "/keys/" + hash);
+  if (r.status !== 200) return null;
+  return r.json();
+}
+
+async function send(to, body) {
+  const toHash = go("ankEmailHash", to);
+  const entry = await lookupKey(to, toHash);
+  if (!entry) throw new Error("no public key for " + to);
+  if (entry.revoked_at) throw new Error("recipient key for " + to + " is revoked");
+  const payload = JSON.stringify({ from: session.email, sender_pub: session.cfg.public_key, body });
+  const ciphertext = go("ankSeal", entry.public_key, toHash, payload);
+  const r = await api("POST", origin(to) + "/messages", { recipient_hash: toHash, ciphertext });
+  if (r.status !== 201) throw new Error("send failed: " + r.status);
+}
+
+function decryptWithKeyring(ciphertextB64, info) {
+  try {
+    return go("ankOpen", session.cfg.private_key, info, ciphertextB64);
+  } catch {}
+  for (const k of session.cfg.keyring || []) {
+    try {
+      return go("ankOpen", k.private_key, info, ciphertextB64);
+    } catch {}
+  }
+  throw new Error("decryption failed");
+}
+
+// verifySender mirrors the CLI: KT entry must be current, unrevoked, match
+// the envelope's sender key, and carry a valid KT signature. The pin comes
+// from the KT's own GET /key (same-origin proxy serves both), so this is
+// trust-on-first-use rather than the CLI's out-of-band domains.json pin.
+async function verifySender(from, senderPub) {
+  try {
+    const fromHash = go("ankEmailHash", from);
+    const entry = await lookupKey(from, fromHash);
+    if (!entry || entry.revoked_at || entry.email_hash !== fromHash || entry.public_key !== senderPub) {
+      return "unverified";
+    }
+    const pinR = await fetch(origin(from) + "/key");
+    if (pinR.status !== 200) return "unverified";
+    const { public_key: pin } = await pinR.json();
+    return go("ankVerifyStatement", pin, entry.email_hash, entry.public_key, entry.issued_at, entry.signature)
+      ? "verified"
+      : "unverified";
+  } catch {
+    return "unverified";
+  }
+}
+
+async function refreshInbox() {
+  const hash = go("ankEmailHash", session.email);
+  const r = await api("GET", origin(session.email) + "/messages/" + hash);
+  if (!r.ok) throw new Error("inbox fetch failed: " + r.status);
+  const rows = await r.json();
+  const ul = $("msgs");
+  ul.innerHTML = "";
+  if (!rows.length) {
+    ul.innerHTML = "<li>no messages</li>";
+    return;
+  }
+  for (const m of rows) {
+    const li = document.createElement("li");
+    try {
+      const env = JSON.parse(decryptWithKeyring(m.ciphertext, hash));
+      const st = await verifySender(env.from, env.sender_pub);
+      li.textContent = "[" + m.created_at + "] " + env.from + " (" + st + "): " + env.body;
+    } catch {
+      li.textContent = "[" + m.created_at + "] <undecryptable>";
+    }
+    ul.appendChild(li);
+  }
+}
+
+async function initWasm() {
+  const loader = new Go();
+  const resp = await fetch("ank.wasm");
+  let mod;
+  try {
+    mod = await WebAssembly.instantiateStreaming(resp, loader.importObject);
+  } catch {
+    mod = await WebAssembly.instantiate(await resp.arrayBuffer(), loader.importObject);
+  }
+  loader.run(mod.instance);
+}
+
+window.addEventListener("DOMContentLoaded", async () => {
+  try {
+    await initWasm();
+  } catch (e) {
+    status("failed to load crypto module: " + e.message, true);
+    return;
+  }
+
+  $("login-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const email = $("li-email").value.trim().toLowerCase();
+    try {
+      await doLogin(email, $("li-password").value, $("li-totp").value.trim());
+      await enterApp(email);
+      status("logged in");
+    } catch (e) {
+      status(e.message, true);
+    }
+  });
+
+  $("register").addEventListener("click", async () => {
+    try {
+      await register();
+      status("registered " + session.email);
+      renderIdentity();
+    } catch (e) {
+      status(e.message, true);
+    }
+  });
+
+  $("rotate").addEventListener("click", async () => {
+    try {
+      await rotate();
+      status("rotated key; messages sent before rotation stay readable from the keyring");
+      renderIdentity();
+    } catch (e) {
+      status(e.message, true);
+    }
+  });
+
+  $("compose-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await send($("cm-to").value.trim().toLowerCase(), $("cm-body").value);
+      status("sent");
+      $("cm-body").value = "";
+    } catch (e) {
+      status(e.message, true);
+    }
+  });
+
+  $("refresh").addEventListener("click", async () => {
+    try {
+      await refreshInbox();
+      status("");
+    } catch (e) {
+      status(e.message, true);
+    }
+  });
+
+  $("logout").addEventListener("click", async () => {
+    try {
+      await fetch("/authelia/api/logout", { redirect: "manual" });
+    } catch {}
+    location.reload();
+  });
+});

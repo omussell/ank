@@ -13,16 +13,16 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
         rel="stylesheet">
 
-    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798393881"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798394609"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798393881"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798394609"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798393881" media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798393881"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798394609" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798394609"
         media="screen" />
 
     <script>
-        var DOCTAVE_TIMESTAMP = "1798393881";
+        var DOCTAVE_TIMESTAMP = "1798394609";
         var BASE_PATH = "/ank/";
         var color = localStorage.getItem('doctave-color')
 
@@ -127,6 +127,8 @@ ank/bin/ank -config run/bob.json read
 </code></pre>
 <h2 id="authentication">Authentication</h2>
 <p>Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on <code>https://127.0.0.1:8443</code> (company1) and <code>https://127.0.0.1:9443</code> (company2), portals on <code>:9091</code>/<code>:9092</code>. Test users all share the password <code>ank-test-password</code> (alice/eve on company1, bob on company2). The CLI logs in with <code>ank login</code> (password + TOTP second factor) and talks to the protected ports; inbound <code>POST /messages</code> and the KT routes stay open, and the integration test runs through the same proxy path. Users on the same server cannot read each other's mailboxes: the ANK server scopes <code>GET /messages/{hash}</code> to the authenticated <code>Remote-Email</code> identity. See <a href="https://omussell.github.io/ank/authentication/">Authentication</a> for the full setup.</p>
+<h2 id="web-client">Web client</h2>
+<p>Each nginx also serves a browser client at <code>https://127.0.0.1:8443/app/</code> (company1) and <code>:9443/app/</code> (company2): one static page, no framework. Crypto runs in a Go WebAssembly module (<code>ank/web</code>) using the same HPKE/blake3/ed25519 primitives as the CLI. Sign in with your Authelia email and password (+TOTP) — the page proxies <code>/authelia/</code> to the portal same-origin, so the session cookie lands on the app's origin — then register, rotate, compose, and read. Key material lives in localStorage (prototype-grade), and KT signature verification pins the KT's own <code>GET /key</code> response (trust-on-first-use) rather than an out-of-band <code>domains.json</code> pin. Build the module with <code>cd ank &amp;&amp; GOOS=js GOARCH=wasm go build -o ../web/ank.wasm ./web</code> (<code>integration-test.sh</code> builds it if missing); <code>web/config.js</code> maps domains to proxy origins.</p>
 <h2 id="building">Building</h2>
 <ul>
 <li>Go binaries (1.26+): <code>cd ank &amp;&amp; go build ./...</code> — entry points are <code>./client</code>, <code>./server</code>, <code>./key_transparency</code>.</li>
@@ -156,6 +158,9 @@ ank/bin/ank -config run/bob.json read
                         </li>
                         <li class='page-nav-level-2'>
                             <a href='#authentication'>Authentication</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#web-client'>Web client</a>
                         </li>
                         <li class='page-nav-level-2'>
                             <a href='#building'>Building</a>
@@ -188,11 +193,11 @@ ank/bin/ank -config run/bob.json read
             </div>
         </div>
     </div>
-    <script type="text/javascript" src="/ank/assets/katex.js?v=1798393881"></script>
-    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798393881"></script>
-    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798393881"></script>
-    <script type="text/javascript" src="/ank/assets/prism.js?v=1798393881"></script>
-    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798393881"></script>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798394609"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798394609"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798394609"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798394609"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798394609"></script>
 
     <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
 

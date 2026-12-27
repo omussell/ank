@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0f172a"/>
+  <g fill="none" stroke="#1e293b" stroke-width="4">
+    <polygon points="440,105 421,138 383,138 364,105 383,72 421,72"/>
+    <polygon points="345,68 334,87 312,87 301,68 312,49 334,49"/>
+  </g>
+  <g transform="translate(0,-12)">
+    <rect x="170" y="325" width="46" height="80" rx="20" fill="#0284c7"/>
+    <rect x="290" y="325" width="46" height="80" rx="20" fill="#0284c7"/>
+    <path d="M345 265 C395 255 412 245 425 225 L462 248 C445 280 400 305 348 315 Z" fill="#38bdf8"/>
+    <circle cx="448" cy="228" r="38" fill="#fbbf24"/>
+    <ellipse cx="250" cy="290" rx="140" ry="75" fill="#38bdf8"/>
+    <ellipse cx="100" cy="285" rx="48" ry="38" fill="#38bdf8"/>
+    <circle cx="86" cy="274" r="7" fill="#0f172a"/>
+    <g fill="#fbbf24" stroke="#fbbf24" stroke-width="10" stroke-linejoin="round">
+      <polygon points="175,240 200,195 225,240"/>
+      <polygon points="235,235 262,185 289,235"/>
+      <polygon points="295,240 318,197 341,240"/>
+    </g>
+    <circle cx="448" cy="218" r="10" fill="#0f172a"/>
+    <path d="M442 226 L438 248 L458 248 L454 226 Z" fill="#0f172a"/>
+  </g>
+</svg>

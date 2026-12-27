@@ -16,6 +16,9 @@ ANK=ank/bin/ank
 [ -x "$ANK" ] || (cd ank && go build -o bin/ank ./client)
 TOTP=ank/bin/totp
 [ -x "$TOTP" ] || (cd ank && go build -o bin/totp ./cmd/totp)
+# Web client crypto module (nginx serves web/ live from the repo mount).
+[ -f web/ank.wasm ] || (cd ank && GOOS=js GOARCH=wasm go build -o ../web/ank.wasm ./web)
+[ -f web/wasm_exec.js ] || cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/wasm_exec.js
 
 SANDBOX="run/itest-$$"
 mkdir -p "$SANDBOX/.ank"
@@ -252,6 +255,20 @@ check "KT log endpoint public" "^200$" "$code"
 digest=$(curl -sk https://127.0.0.1:8443/keys/log | jq -r '(.entries | last).email_hash')
 code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:8443/keys/$digest/history")
 check "KT per-user history endpoint public" "^200$" "$code"
+
+# Web client: the app page and wasm are public statics; the Authelia login
+# API is proxied same-origin; the open cross-company endpoints the app uses
+# (POST /messages, KT reads) carry CORS.
+code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/app/)
+check "web app served" "^200$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/app/ank.wasm)
+check "web wasm served" "^200$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/authelia/api/firstfactor -H 'Content-Type: application/json' -d '{"username":"itest-alice","password":"ank-test-password","keepMeSignedIn":true}')
+check "web login API proxied" "^200$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X OPTIONS https://127.0.0.1:8443/messages)
+check "messages preflight handled" "^204$" "$code"
+acao=$(curl -sk -D - -o /dev/null https://127.0.0.1:9443/key | tr -d '\r' | grep -i '^access-control-allow-origin:' | awk '{print $2}')
+check "KT CORS open to web clients" "^\*$" "$acao"
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

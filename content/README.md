@@ -63,6 +63,10 @@ Output:
 
 Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on `https://127.0.0.1:8443` (company1) and `https://127.0.0.1:9443` (company2), portals on `:9091`/`:9092`. Test users all share the password `ank-test-password` (alice/eve on company1, bob on company2). The CLI logs in with `ank login` (password + TOTP second factor) and talks to the protected ports; inbound `POST /messages` and the KT routes stay open, and the integration test runs through the same proxy path. Users on the same server cannot read each other's mailboxes: the ANK server scopes `GET /messages/{hash}` to the authenticated `Remote-Email` identity. See [Authentication](https://omussell.github.io/ank/authentication/) for the full setup.
 
+## Web client
+
+Each nginx also serves a browser client at `https://127.0.0.1:8443/app/` (company1) and `:9443/app/` (company2): one static page, no framework. Crypto runs in a Go WebAssembly module (`ank/web`) using the same HPKE/blake3/ed25519 primitives as the CLI. Sign in with your Authelia email and password (+TOTP) — the page proxies `/authelia/` to the portal same-origin, so the session cookie lands on the app's origin — then register, rotate, compose, and read. Key material lives in localStorage (prototype-grade), and KT signature verification pins the KT's own `GET /key` response (trust-on-first-use) rather than an out-of-band `domains.json` pin. Build the module with `cd ank && GOOS=js GOARCH=wasm go build -o ../web/ank.wasm ./web` (`integration-test.sh` builds it if missing); `web/config.js` maps domains to proxy origins.
+
 ## Building
 
 - Go binaries (1.26+): `cd ank && go build ./...` — entry points are `./client`, `./server`, `./key_transparency`.

@@ -61,6 +61,7 @@ services:
     volumes:
       - ./nginx/company1/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./certs:/certs:ro
+      - ./web:/web:ro
     ports:
       - "8443:8443"
     depends_on:
@@ -81,6 +82,7 @@ services:
     volumes:
       - ./nginx/company2/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./certs:/certs:ro
+      - ./web:/web:ro
     ports:
       - "9443:9443"
     depends_on:

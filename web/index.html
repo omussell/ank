@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ank</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <img src="logo.svg" alt="" width="36">
+    <h1>ank</h1>
+    <span id="who"></span>
+    <span class="spacer"></span>
+    <a id="portal-link" href="#" target="_blank" hidden>portal</a>
+    <button id="logout" hidden>log out</button>
+  </header>
+
+  <section id="login">
+    <h2>Sign in</h2>
+    <form id="login-form">
+      <label>Email <input id="li-email" type="email" required autocomplete="username"></label>
+      <label>Password <input id="li-password" type="password" required autocomplete="current-password"></label>
+      <label id="totp-row" hidden>TOTP code <input id="li-totp" inputmode="numeric" autocomplete="one-time-code"></label>
+      <button type="submit">Log in</button>
+    </form>
+    <p class="hint">Authelia handles authentication; TOTP enrollment happens in the portal.</p>
+  </section>
+
+  <section id="app" hidden>
+    <section>
+      <h2>Identity</h2>
+      <p id="pubkey" class="mono"></p>
+      <button id="register" hidden>Register</button>
+      <button id="rotate" hidden>Rotate key</button>
+    </section>
+    <section>
+      <h2>Compose</h2>
+      <form id="compose-form">
+        <label>To <input id="cm-to" type="email" required></label>
+        <label>Message <textarea id="cm-body" required></textarea></label>
+        <button type="submit">Send</button>
+      </form>
+    </section>
+    <section>
+      <h2>Inbox <button id="refresh">Refresh</button></h2>
+      <ul id="msgs"><li>no messages</li></ul>
+    </section>
+  </section>
+
+  <p id="status" role="status"></p>
+</main>
+<script src="wasm_exec.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
