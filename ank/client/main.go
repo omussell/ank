@@ -597,16 +597,13 @@ func cmdWhoami() {
 	fmt.Println(config.Email)
 }
 
-func cmdLogin(args []string) {
-	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	usernameFlag := fs.String("username", "", "Authelia username")
-	passwordFlag := fs.String("password", "", "password (skips the interactive prompt)")
-	fs.Parse(args)
+// resolveLogin resolves the Authelia username, domain, and portal URL for a
+// login-style command, prompting for the username when the config has no email.
+func resolveLogin(usernameFlag string) (username, domain, portal string) {
 	var config userConfig
 	_ = readJSONFile(configPath, &config)
 	email := config.Email
-	username := *usernameFlag
-	if username == "" {
+	if usernameFlag == "" {
 		if email == "" {
 			fmt.Print("Username: ")
 			line, err := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -618,9 +615,9 @@ func cmdLogin(args []string) {
 				fail("no username entered")
 			}
 		}
-		username = usernameOf(email)
+		usernameFlag = usernameOf(email)
 	}
-	domain := ank.DomainOf(email)
+	domain = ank.DomainOf(email)
 	if domain == "" {
 		fail("cannot resolve domain: %s has no email; run: ank register EMAIL", configPath)
 	}
@@ -628,17 +625,33 @@ func cmdLogin(args []string) {
 	if !ok || entry.Authelia == "" {
 		fail("no Authelia URL for %s in ~/.ank/domains.json (add \"authelia\" to the domain entry)", domain)
 	}
-	fmt.Printf("logging in to %s as %s (portal: %s)\n", domain, username, entry.Authelia)
-	password := *passwordFlag
-	if password == "" {
-		fmt.Print("Password: ")
-		pw, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Println()
-		if err != nil {
-			fail("password prompt failed: %v", err)
-		}
-		password = string(pw)
+	return usernameFlag, domain, entry.Authelia
+}
+
+func promptPassword(passwordFlag string) string {
+	if passwordFlag != "" {
+		return passwordFlag
 	}
+	fmt.Print("Password: ")
+	pw, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println()
+	if err != nil {
+		fail("password prompt failed: %v", err)
+	}
+	return string(pw)
+}
+
+func promptLine(label string) string {
+	fmt.Print(label)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		fail("%snot provided: %v", label, err)
+	}
+	return strings.TrimSpace(line)
+}
+
+// firstFactor runs the Authelia password factor and returns the session cookie.
+func firstFactor(portal, username, password string) session {
 	body, err := json.Marshal(map[string]any{
 		"username":       username,
 		"password":       password,
@@ -647,7 +660,7 @@ func cmdLogin(args []string) {
 	if err != nil {
 		fail("%v", err)
 	}
-	resp, err := apiHTTP.Post(entry.Authelia+"/api/firstfactor", "application/json", bytes.NewReader(body))
+	resp, err := apiHTTP.Post(portal+"/api/firstfactor", "application/json", bytes.NewReader(body))
 	if err != nil {
 		fail("Authelia unreachable: %v%s", err, tlsHint(err))
 	}
@@ -657,19 +670,233 @@ func cmdLogin(args []string) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode != http.StatusOK || out.Status != "OK" {
-		fail("login failed (HTTP %d, status %q) — check the password; if this account requires a second factor, use the portal at %s",
-			resp.StatusCode, out.Status, entry.Authelia)
+		fail("login failed (HTTP %d, status %q) — check the password", resp.StatusCode, out.Status)
 	}
 	cookies := resp.Cookies()
 	if len(cookies) == 0 {
 		fail("portal returned no session cookie")
 	}
+	return session{Name: cookies[0].Name, Value: cookies[0].Value}
+}
+
+func portalRequest(method, url string, body any, sess session) (*http.Response, error) {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.AddCookie(&http.Cookie{Name: sess.Name, Value: sess.Value})
+	return apiHTTP.Do(req)
+}
+
+func saveSession(domain, username string, sess session) {
 	path := sessionPath(domain, username)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		fail("%v", err)
 	}
-	writeFile(path, session{Name: cookies[0].Name, Value: cookies[0].Value})
+	writeFile(path, sess)
+}
+
+func cmdLogin(args []string) {
+	fs := flag.NewFlagSet("login", flag.ExitOnError)
+	usernameFlag := fs.String("username", "", "Authelia username")
+	passwordFlag := fs.String("password", "", "password (skips the interactive prompt)")
+	totpFlag := fs.String("totp", "", "TOTP code (required when the account has a second factor enrolled)")
+	fs.Parse(args)
+	username, domain, portal := resolveLogin(*usernameFlag)
+	fmt.Printf("logging in to %s as %s (portal: %s)\n", domain, username, portal)
+	password := promptPassword(*passwordFlag)
+	sess := firstFactor(portal, username, password)
+
+	// If the account has TOTP enrolled, complete the second factor; the portal
+	// regenerates the session when it does, so capture the final cookie.
+	probe, err := portalRequest(http.MethodGet, portal+"/api/secondfactor/totp", nil, sess)
+	if err != nil {
+		fail("Authelia unreachable: %v%s", err, tlsHint(err))
+	}
+	defer probe.Body.Close()
+	switch probe.StatusCode {
+	case http.StatusNotFound:
+		// No second factor enrolled; the first-factor session is final.
+	case http.StatusOK:
+		code := *totpFlag
+		if code == "" {
+			code = promptLine("TOTP code: ")
+		}
+		resp, err := portalRequest(http.MethodPost, portal+"/api/secondfactor/totp", map[string]string{"token": code}, sess)
+		if err != nil {
+			fail("Authelia unreachable: %v%s", err, tlsHint(err))
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fail("TOTP rejected (HTTP %d) — codes rotate every 30s and cannot be reused", resp.StatusCode)
+		}
+		if cookies := resp.Cookies(); len(cookies) > 0 {
+			sess = session{Name: cookies[0].Name, Value: cookies[0].Value}
+		}
+	default:
+		fail("second-factor check failed (HTTP %d)", probe.StatusCode)
+	}
+
+	saveSession(domain, username, sess)
 	fmt.Println("logged in")
+}
+
+// cmdEnrollTOTP starts TOTP enrollment. Registration requires an elevated
+// session, so the command runs the one-time-code identity challenge first
+// (code arrives in the user's identity email), then generates the secret
+// server-side, saves the session, and prints it for the authenticator.
+func cmdEnrollTOTP(args []string) {
+	fs := flag.NewFlagSet("enroll-totp", flag.ExitOnError)
+	usernameFlag := fs.String("username", "", "Authelia username")
+	passwordFlag := fs.String("password", "", "password (skips the interactive prompt)")
+	otcFlag := fs.String("otc", "", "one-time identity code (skips the prompt)")
+	otcFile := fs.String("otc-file", "", "read the one-time identity code from the last line of this file")
+	fs.Parse(args)
+	username, domain, portal := resolveLogin(*usernameFlag)
+	fmt.Printf("enrolling TOTP for %s as %s\n", domain, username)
+	password := promptPassword(*passwordFlag)
+	sess := firstFactor(portal, username, password)
+
+	resp, err := portalRequest(http.MethodPost, portal+"/api/user/session/elevation", nil, sess)
+	if err != nil {
+		fail("Authelia unreachable: %v%s", err, tlsHint(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fail("elevation challenge failed (HTTP %d)", resp.StatusCode)
+	}
+	// Both elevation endpoints regenerate the session; track the newest cookie.
+	if cookies := resp.Cookies(); len(cookies) > 0 {
+		sess = session{Name: cookies[0].Name, Value: cookies[0].Value}
+	}
+
+	otc := *otcFlag
+	if otc == "" && *otcFile != "" {
+		line, err := lastOTCLine(*otcFile)
+		if err != nil {
+			fail("%v", err)
+		}
+		otc = line
+	}
+	if otc == "" {
+		otc = promptLine("Identity code: ")
+	}
+	resp, err = portalRequest(http.MethodPut, portal+"/api/user/session/elevation", map[string]string{"otc": otc}, sess)
+	if err != nil {
+		fail("Authelia unreachable: %v%s", err, tlsHint(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fail("elevation failed (HTTP %d) — check the identity code", resp.StatusCode)
+	}
+	if cookies := resp.Cookies(); len(cookies) > 0 {
+		sess = session{Name: cookies[0].Name, Value: cookies[0].Value}
+	}
+
+	resp, err = portalRequest(http.MethodPut, portal+"/api/secondfactor/totp/register",
+		map[string]any{"algorithm": "SHA1", "length": 6, "period": 30}, sess)
+	if err != nil {
+		fail("Authelia unreachable: %v%s", err, tlsHint(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fail("TOTP registration failed (HTTP %d)", resp.StatusCode)
+	}
+	var out struct {
+		Status string `json:"status"`
+		Data   struct {
+			Base32Secret string `json:"base32_secret"`
+			OTPAuthURL   string `json:"otpauth_url"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		fail("%v", err)
+	}
+	if out.Status != "OK" || out.Data.Base32Secret == "" {
+		fail("TOTP registration failed: %s", out.Status)
+	}
+	saveSession(domain, username, sess)
+	fmt.Printf("base32_secret: %s\n", out.Data.Base32Secret)
+	fmt.Printf("otpauth_url: %s\n", out.Data.OTPAuthURL)
+	fmt.Println("registration pending (10 min) — verify with: ank enroll-verify --code CODE")
+}
+
+// lastOTCLine returns the last line of an Authelia filesystem-notifier file
+// that looks like a one-time code: 8 upper-case letters/digits on their own
+// line. Used by --otc-file for automated flows.
+func lastOTCLine(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		s := strings.TrimSpace(lines[i])
+		if len(s) != 8 {
+			continue
+		}
+		ok := true
+		for _, r := range s {
+			if !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return s, nil
+		}
+	}
+	return "", fmt.Errorf("no one-time code found in %s", path)
+}
+
+// cmdEnrollVerify confirms a pending TOTP enrollment with a generated code.
+func cmdEnrollVerify(args []string) {
+	fs := flag.NewFlagSet("enroll-verify", flag.ExitOnError)
+	codeFlag := fs.String("code", "", "TOTP code from your authenticator")
+	fs.Parse(args)
+	var config userConfig
+	if err := readJSONFile(configPath, &config); err != nil || config.Email == "" {
+		fail("not registered, run: ank register (config: %s)", configPath)
+	}
+	domain := ank.DomainOf(config.Email)
+	if domain == "" {
+		fail("cannot resolve domain for %s", config.Email)
+	}
+	entry, ok := loadDomains()[domain]
+	if !ok || entry.Authelia == "" {
+		fail("no Authelia URL for %s in ~/.ank/domains.json", domain)
+	}
+	sess, ok := loadSession(config.Email, domain)
+	if !ok {
+		fail("no session for %s — run: ank enroll-totp", config.Email)
+	}
+	code := *codeFlag
+	if code == "" {
+		code = promptLine("TOTP code: ")
+	}
+	resp, err := portalRequest(http.MethodPost, entry.Authelia+"/api/secondfactor/totp/register", map[string]string{"token": code}, sess)
+	if err != nil {
+		fail("Authelia unreachable: %v%s", err, tlsHint(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		fail("TOTP verification failed (HTTP 403) — check the code, or the pending registration expired (run: ank enroll-totp)")
+	}
+	if resp.StatusCode != http.StatusOK {
+		fail("TOTP verification failed (HTTP %d)", resp.StatusCode)
+	}
+	fmt.Println("TOTP enrolled")
 }
 
 func main() {
@@ -677,7 +904,7 @@ func main() {
 	flag.Parse()
 	rest := flag.Args()
 	if len(rest) < 1 {
-		fail("usage: ank [-config PATH] <register|rotate|send|read|login|whoami>")
+		fail("usage: ank [-config PATH] <register|rotate|send|read|login|enroll-totp|enroll-verify|whoami>")
 	}
 	args := rest[1:]
 	switch rest[0] {
@@ -691,6 +918,10 @@ func main() {
 		cmdRead(args)
 	case "login":
 		cmdLogin(args)
+	case "enroll-totp":
+		cmdEnrollTOTP(args)
+	case "enroll-verify":
+		cmdEnrollVerify(args)
 	case "whoami":
 		cmdWhoami()
 	default:

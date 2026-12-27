@@ -57,7 +57,7 @@ Output:
 
 ## Authentication
 
-Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on `https://127.0.0.1:8443` (company1) and `https://127.0.0.1:9443` (company2), portals on `:9091`/`:9092`. Test users all share the password `ank-test-password` (alice/eve on company1, bob on company2). The CLI logs in with `ank login` and talks to the protected ports; inbound `POST /messages` and the KT routes stay open, and the integration test runs through the same proxy path. Users on the same server cannot read each other's mailboxes: the ANK server scopes `GET /messages/{hash}` to the authenticated `Remote-Email` identity. See [Authentication](https://omussell.github.io/ank/authentication/) for the full setup.
+Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on `https://127.0.0.1:8443` (company1) and `https://127.0.0.1:9443` (company2), portals on `:9091`/`:9092`. Test users all share the password `ank-test-password` (alice/eve on company1, bob on company2). The CLI logs in with `ank login` (password + TOTP second factor) and talks to the protected ports; inbound `POST /messages` and the KT routes stay open, and the integration test runs through the same proxy path. Users on the same server cannot read each other's mailboxes: the ANK server scopes `GET /messages/{hash}` to the authenticated `Remote-Email` identity. See [Authentication](https://omussell.github.io/ank/authentication/) for the full setup.
 
 ## Building
 
@@ -68,7 +68,7 @@ Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticat
 ## Tests
 
 - Unit: `cd ank && go test ./...` (also `go vet ./...`).
-- Integration: with the stack running (`podman-compose up -d`) and `mkcert -install` done, run `./integration-test.sh` — it logs in through the Authelia-protected proxy on both domains, sends in both directions, and checks delivery with `(verified)` plus rejection of unregistered recipients.
+- Integration: with the stack running (`podman-compose up -d`) and `mkcert -install` done, run `./integration-test.sh` — it enrolls TOTP for its test identities, logs in through the Authelia-protected proxy (password + second factor) on both domains, sends in both directions, and checks delivery with `(verified)` plus rejection of unregistered recipients.
 
 ## Documentation
 

@@ -14,6 +14,8 @@ cd "$(dirname "$0")"
 
 ANK=ank/bin/ank
 [ -x "$ANK" ] || (cd ank && go build -o bin/ank ./client)
+TOTP=ank/bin/totp
+[ -x "$TOTP" ] || (cd ank && go build -o bin/totp ./cmd/totp)
 
 SANDBOX="run/itest-$$"
 mkdir -p "$SANDBOX/.ank"
@@ -106,8 +108,38 @@ BOB_CFG="$SANDBOX/bob.json"
 printf '{"email":"itest-alice@company1.com"}\n' >"$ALICE_CFG"
 printf '{"email":"itest-bob@company2.org"}\n' >"$BOB_CFG"
 
-"$ANK" -config "$ALICE_CFG" login --username itest-alice --password ank-test-password >/dev/null
-"$ANK" -config "$BOB_CFG" login --username itest-bob --password ank-test-password >/dev/null
+# The Authelia policy is two_factor: enroll TOTP for the itest identities, then
+# log in with a fresh code. The registration code is burned by the reuse
+# policy, so login uses the next step's code.
+enroll_itest() { # config username notifier-file; prints the base32 secret
+	local cfg=$1 user=$2 notify=$3 out secret code
+	out=$("$ANK" -config "$cfg" enroll-totp --username "$user" --password ank-test-password --otc-file "$notify") || return 1
+	secret=$(printf '%s\n' "$out" | awk '/^base32_secret:/ {print $2}')
+	[ -n "$secret" ] || { printf '%s\n' "$out"; return 1; }
+	code=$("$TOTP" -secret "$secret")
+	"$ANK" -config "$cfg" enroll-verify --code "$code" >/dev/null || return 1
+	printf '%s' "$secret"
+}
+login_with_totp() { # config username secret
+	local cfg=$1 user=$2 secret=$3 code
+	code=$("$TOTP" -secret "$secret" -count 2 | sed -n 2p)
+	"$ANK" -config "$cfg" login --username "$user" --password ank-test-password --totp "$code" >/dev/null
+}
+ALICE_SECRET=$(enroll_itest "$ALICE_CFG" itest-alice authelia/company1/data/notification.txt) || { echo "alice TOTP enrollment failed"; exit 1; }
+BOB_SECRET=$(enroll_itest "$BOB_CFG" itest-bob authelia/company2/data/notification.txt) || { echo "bob TOTP enrollment failed"; exit 1; }
+
+set +e
+err=$("$ANK" -config "$ALICE_CFG" login --username itest-alice --password ank-test-password </dev/null 2>&1)
+set -e
+check "login without TOTP code fails" "TOTP code: not provided" "$err"
+
+set +e
+err=$("$ANK" -config "$ALICE_CFG" login --username itest-alice --password ank-test-password --totp 000000 </dev/null 2>&1)
+set -e
+check "wrong TOTP code rejected" "TOTP rejected" "$err"
+
+login_with_totp "$ALICE_CFG" itest-alice "$ALICE_SECRET"
+login_with_totp "$BOB_CFG" itest-bob "$BOB_SECRET"
 
 "$ANK" -config "$ALICE_CFG" register itest-alice@company1.com >/dev/null
 "$ANK" -config "$BOB_CFG" register itest-bob@company2.org >/dev/null

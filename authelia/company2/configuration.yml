@@ -21,14 +21,16 @@ access_control:
   default_policy: 'deny'
   rules:
     # Open inbound delivery (email-like: anyone can drop encrypted mail for a
-    # registered recipient). Mailbox reads and registration require auth.
+    # registered recipient). Mailbox reads and registration require auth and
+    # a second factor (TOTP, enabled by default; enroll via the portal or
+    # ank enroll-totp).
     - domain: '127.0.0.1'
       methods: ['POST']
       resources: ['^/messages$']
       policy: 'bypass'
     - domain: '127.0.0.1'
       subject: 'group:company2-users'
-      policy: 'one_factor'
+      policy: 'two_factor'
 
 session:
   secret: '640b22218f92f8aceebd62b04c112d9fec4a0d524b2e7fcb818530d7b840ec39'

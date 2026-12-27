@@ -25,7 +25,7 @@ Users live in per-company YAML files (`authelia/<company>/users_database.yml`, f
 | company1 | eve   | company1-users   | allowed           |
 | company2 | bob   | company2-users   | allowed           |
 
-Access control defaults to deny. Each company has two rules on the `127.0.0.1` cookie domain: a `bypass` for `POST /messages` (open inbound delivery) and a `one_factor` rule for the company's users group covering everything else. The two Authelia instances are fully separate: accounts, sessions (distinct cookie names `authelia_session_c1` / `authelia_session_c2`), and groups do not cross companies.
+Access control defaults to deny. Each company has two rules on the `127.0.0.1` cookie domain: a `bypass` for `POST /messages` (open inbound delivery) and a `two_factor` rule for the company's users group covering everything else — every protected route requires password plus a second factor (TOTP, enabled by default). The two Authelia instances are fully separate: accounts, sessions (distinct cookie names `authelia_session_c1` / `authelia_session_c2`), and groups do not cross companies.
 
 ## Flow
 
@@ -60,11 +60,30 @@ ank login --username alice --password ank-test-password   # non-interactive
 ank -config ~/.ank/config.json read    # cookie attached automatically
 ```
 
-Sessions live in `~/.ank/sessions/<domain>/<username>.json`. `~/.ank/domains.json` points each domain at the protected app (`server`: `https://127.0.0.1:8443` / `:9443`), the Authelia portal (`authelia`), and the public KT (`kt`). The CLI never implements MFA itself: if an account enrolls a second factor, Authelia's response is surfaced and the portal handles the rest. Redirects are not followed — a `302`/`401` becomes "not authenticated — run: ank login", `403` becomes "access denied by authorization policy".
+Sessions live in `~/.ank/sessions/<domain>/<username>.json`. `~/.ank/domains.json` points each domain at the protected app (`server`: `https://127.0.0.1:8443` / `:9443`), the Authelia portal (`authelia`), and the public KT (`kt`). Redirects are not followed — a `302`/`401` becomes "not authenticated — run: ank login", `403` becomes "access denied by authorization policy".
+
+### Second factor (TOTP)
+
+The access policy is `two_factor`, so accounts with TOTP enrolled must complete the second factor; the CLI does this itself after the password step (it probes `GET /api/secondfactor/totp` and, when enrolled, submits a code via `POST /api/secondfactor/totp`):
+
+```bash
+ank login --username alice --password ank-test-password            # prompts for the TOTP code
+ank login --username alice --password ank-test-password --totp 123456   # non-interactive
+```
+
+Enrollment happens at the portal (QR code) or from the CLI. Authelia requires an *elevated* session for enrollment, which itself needs a one-time code delivered to the user's identity channel (in this stack, the filesystem notifier writes it to `authelia/<company>/data/notification.txt`):
+
+```bash
+ank enroll-totp --username alice            # prints base32 secret + otpauth URL; prompts for the identity code
+ank enroll-totp --otc CODE                  # identity code from the email/notification
+ank enroll-verify --code 123456             # confirms the pending registration with an authenticator code
+```
+
+Codes rotate every 30s and cannot be reused (Authelia's reuse policy), so the integration test computes them with the `ank/bin/totp` helper (`cd ank && go build -o bin/totp ./cmd/totp`, stdlib-only RFC 6238) — the registration code is burned, and login uses the next step's code. Accounts without any second factor enrolled cannot pass the `two_factor` policy; enroll before first login (the portal forces the flow interactively).
 
 ## TLS and local state
 
 - Certificates are generated with [mkcert](https://mkcert.dev/) for `localhost`, `127.0.0.1`, `::1` into `certs/` (gitignored) and used by both NGINX and Authelia (`server.tls`). Run `mkcert -install` once so browsers trust the local CA.
 - Authelia state (SQLite database, notification file) lives in `authelia/<company>/data/` (gitignored). Sessions are in-memory; restarting Authelia logs everyone out.
 - All secrets in `authelia/<company>/configuration.yml` (session, JWT, storage encryption) are throwaway dev values.
-- The ANK CLI authenticates via `ank login` (above); the integration test exercises the full proxy path: it creates temporary Authelia accounts for its `itest-*` identities, logs in non-interactively (`--username`/`--password`), and removes the accounts afterwards. It requires `mkcert -install`, since the CLI verifies the proxy certificate.
+- The ANK CLI authenticates via `ank login` (above); the integration test exercises the full proxy path: it creates temporary Authelia accounts for its `itest-*` identities, enrolls their TOTP through the API (identity code read from the notifier file), logs in non-interactively (`--username`/`--password`/`--totp`), and removes the accounts afterwards. It requires `mkcert -install`, since the CLI verifies the proxy certificate.
