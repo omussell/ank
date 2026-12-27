@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/hkdf"
+	"crypto/hpke"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -15,6 +20,16 @@ import (
 	_ "modernc.org/sqlite"
 
 	"ank/internal/ank"
+)
+
+// popInfo labels the proof-of-possession challenge (KDF side) and the HPKE
+// context used to seal it to the claimed key.
+const popInfo = "ank-kt-pop"
+
+var (
+	hpkeKEM  = hpke.DHKEM(ecdh.X25519())
+	hpkeKDF  = hpke.HKDFSHA256()
+	hpkeAEAD = hpke.ChaCha20Poly1305()
 )
 
 var (
@@ -61,7 +76,7 @@ func openDB(path string) (*sql.DB, error) {
 		columns[name] = true
 	}
 	rows.Close()
-	for _, column := range []string{"signature", "issued_at"} {
+	for _, column := range []string{"signature", "issued_at", "revoked_at"} {
 		if !columns[column] {
 			if _, err := conn.Exec("ALTER TABLE keys ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"); err != nil {
 				return nil, err
@@ -104,6 +119,19 @@ func signStatement(digest, publicKeyB64, issuedAt string) string {
 	return base64.StdEncoding.EncodeToString(ed25519.Sign(signingPriv, stmt))
 }
 
+// authorized reports whether the Authelia-asserted Remote-Email header
+// matches the email in the request body.
+func authorized(email, header string) bool {
+	return header != "" && ank.EmailHash(email) == ank.EmailHash(header)
+}
+
+// popChallenge derives the proof-of-possession challenge deterministically
+// from the KT signing key, so no per-registration server state is needed.
+func popChallenge(emailHash, publicKeyB64 string) ([]byte, error) {
+	info := popInfo + "\x00" + emailHash + "\x00" + publicKeyB64
+	return hkdf.Expand(sha256.New, signingPriv, info, 32)
+}
+
 func newMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /keys", func(w http.ResponseWriter, r *http.Request) {
@@ -112,26 +140,125 @@ func newMux() *http.ServeMux {
 			writeJSON(w, 400, map[string]string{"detail": "bad request"})
 			return
 		}
-		digest := ank.EmailHash(reg.Email)
+		header := r.Header.Get("Remote-Email")
+		if header == "" {
+			writeJSON(w, 401, map[string]string{"detail": "missing identity"})
+			return
+		}
+		if !authorized(reg.Email, header) {
+			writeJSON(w, 403, map[string]string{"detail": "forbidden"})
+			return
+		}
+		pub, err := base64.StdEncoding.DecodeString(reg.PublicKey)
+		if err != nil || len(pub) != 32 {
+			writeJSON(w, 400, map[string]string{"detail": "bad public key"})
+			return
+		}
+		kemPub, err := hpkeKEM.NewPublicKey(pub)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"detail": "bad public key"})
+			return
+		}
+		challenge, err := popChallenge(ank.EmailHash(reg.Email), reg.PublicKey)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"detail": "challenge derivation failed"})
+			return
+		}
+		sealed, err := hpke.Seal(kemPub, hpkeKDF, hpkeAEAD, []byte(popInfo), challenge)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"detail": "challenge sealing failed"})
+			return
+		}
+		writeJSON(w, 200, map[string]string{"challenge": base64.StdEncoding.EncodeToString(sealed)})
+	})
+	mux.HandleFunc("POST /keys/confirm", func(w http.ResponseWriter, r *http.Request) {
+		var conf struct {
+			Email     string `json:"email"`
+			PublicKey string `json:"public_key"`
+			Proof     string `json:"proof"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&conf); err != nil {
+			writeJSON(w, 400, map[string]string{"detail": "bad request"})
+			return
+		}
+		header := r.Header.Get("Remote-Email")
+		if header == "" {
+			writeJSON(w, 401, map[string]string{"detail": "missing identity"})
+			return
+		}
+		if !authorized(conf.Email, header) {
+			writeJSON(w, 403, map[string]string{"detail": "forbidden"})
+			return
+		}
+		proof, err := base64.StdEncoding.DecodeString(conf.Proof)
+		if err != nil || len(proof) != 32 {
+			writeJSON(w, 403, map[string]string{"detail": "proof-of-possession failed"})
+			return
+		}
+		pub, err := base64.StdEncoding.DecodeString(conf.PublicKey)
+		if err != nil || len(pub) != 32 {
+			writeJSON(w, 400, map[string]string{"detail": "bad public key"})
+			return
+		}
+		if _, err := hpkeKEM.NewPublicKey(pub); err != nil {
+			writeJSON(w, 400, map[string]string{"detail": "bad public key"})
+			return
+		}
+		challenge, err := popChallenge(ank.EmailHash(conf.Email), conf.PublicKey)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"detail": "challenge derivation failed"})
+			return
+		}
+		if !bytes.Equal(proof, challenge) {
+			writeJSON(w, 403, map[string]string{"detail": "proof-of-possession failed"})
+			return
+		}
+		digest := ank.EmailHash(conf.Email)
 		issuedAt := time.Now().UTC().Format(time.RFC3339)
-		signature := signStatement(digest, reg.PublicKey, issuedAt)
+		signature := signStatement(digest, conf.PublicKey, issuedAt)
 		if _, err := db.Exec(
-			"INSERT INTO keys (email_hash, public_key, signature, issued_at) VALUES (?, ?, ?, ?) ON CONFLICT(email_hash) DO UPDATE SET public_key = excluded.public_key, signature = excluded.signature, issued_at = excluded.issued_at",
-			digest, reg.PublicKey, signature, issuedAt,
+			"INSERT INTO keys (email_hash, public_key, signature, issued_at, revoked_at) VALUES (?, ?, ?, ?, '') ON CONFLICT(email_hash) DO UPDATE SET public_key = excluded.public_key, signature = excluded.signature, issued_at = excluded.issued_at, revoked_at = ''",
+			digest, conf.PublicKey, signature, issuedAt,
 		); err != nil {
 			writeJSON(w, 500, map[string]string{"detail": "database error"})
 			return
 		}
 		writeJSON(w, 200, map[string]string{"status": "registered", "email_hash": digest})
 	})
-	mux.HandleFunc("GET /keys/{digest}", func(w http.ResponseWriter, r *http.Request) {
-		digest := r.PathValue("digest")
-		var publicKey, signature, issuedAt string
-		if err := db.QueryRow("SELECT public_key, signature, issued_at FROM keys WHERE email_hash = ?", digest).Scan(&publicKey, &signature, &issuedAt); err != nil {
+	mux.HandleFunc("POST /keys/revoke", func(w http.ResponseWriter, r *http.Request) {
+		var reg keyRegistration
+		if err := json.NewDecoder(r.Body).Decode(&reg); err != nil {
+			writeJSON(w, 400, map[string]string{"detail": "bad request"})
+			return
+		}
+		header := r.Header.Get("Remote-Email")
+		if header == "" {
+			writeJSON(w, 401, map[string]string{"detail": "missing identity"})
+			return
+		}
+		if !authorized(reg.Email, header) {
+			writeJSON(w, 403, map[string]string{"detail": "forbidden"})
+			return
+		}
+		res, err := db.Exec("UPDATE keys SET revoked_at = ? WHERE email_hash = ?", time.Now().UTC().Format(time.RFC3339), ank.EmailHash(reg.Email))
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"detail": "database error"})
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
 			writeJSON(w, 404, map[string]string{"detail": "unknown key"})
 			return
 		}
-		writeJSON(w, 200, map[string]string{"email_hash": digest, "public_key": publicKey, "signature": signature, "issued_at": issuedAt})
+		writeJSON(w, 200, map[string]string{"status": "revoked"})
+	})
+	mux.HandleFunc("GET /keys/{digest}", func(w http.ResponseWriter, r *http.Request) {
+		digest := r.PathValue("digest")
+		var publicKey, signature, issuedAt, revokedAt string
+		if err := db.QueryRow("SELECT public_key, signature, issued_at, revoked_at FROM keys WHERE email_hash = ?", digest).Scan(&publicKey, &signature, &issuedAt, &revokedAt); err != nil {
+			writeJSON(w, 404, map[string]string{"detail": "unknown key"})
+			return
+		}
+		writeJSON(w, 200, map[string]string{"email_hash": digest, "public_key": publicKey, "signature": signature, "issued_at": issuedAt, "revoked_at": revokedAt})
 	})
 	mux.HandleFunc("GET /key", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"public_key": base64.StdEncoding.EncodeToString(signingPub)})

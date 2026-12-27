@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -109,6 +110,26 @@ func TestSelectMessages(t *testing.T) {
 	}
 	if _, err := selectMessages(messages, "nope,2026-12-21"); err == nil {
 		t.Fatal("expected error for bad start date")
+	}
+}
+
+func TestOpenChallengeRoundtrip(t *testing.T) {
+	publicB64, privateB64 := generateKeyPair(t)
+	challenge := []byte("proof-of-possession challenge")
+	sealed, err := encryptTo(publicB64, popInfo, string(challenge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := openChallenge(privateB64, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, challenge) {
+		t.Fatalf("got %q", got)
+	}
+	_, otherPrivateB64 := generateKeyPair(t)
+	if _, err := openChallenge(otherPrivateB64, sealed); err == nil {
+		t.Fatal("challenge opened with wrong private key")
 	}
 }
 

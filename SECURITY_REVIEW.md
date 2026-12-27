@@ -1,12 +1,12 @@
 # Security & Privacy Review
 
-Review of the current implementation (client, server, KT, nginx/Authelia stack), roughly by severity. Statuses updated after the hardening pass: KT registration now vouched by Authelia, client crypto hardened (fail-closed pin, low-order rejection). Accepted items record their rationale.
+Review of the current implementation (client, server, KT, nginx/Authelia stack), roughly by severity. Statuses updated after the hardening pass: KT registration vouched by Authelia and gated by proof-of-possession, client crypto hardened (fail-closed pin, low-order rejection), manual key revocation added. Accepted items record their rationale.
 
 ## High
 
 1. **KT key substitution / squatting** — `POST /keys` (key_transparency/main.go:109) is unauthenticated, accepts any `{email, public_key}`, and overwrites existing entries (`ON CONFLICT DO UPDATE`, :119). No proof-of-possession of the private key, no email-ownership proof. Anyone can pre-register or re-register `bob@company2.org` with their own key and receive all his mail. The client pin defeats a *forged* KT, not a *compromised/malicious* KT signing attacker keys with its real signing key — and senders have no TOFU cache, so recipient-key swaps are invisible (read-side verification only catches sender impersonation). Fix: PoP challenge at registration, client-side key-change warnings, ideally an append-only log with signed consistency proofs.
 
-   **Status: partially mitigated.** `POST /keys` now goes through Authelia forward-auth (nginx splits `= /keys` authed vs `/keys/` public; client attaches the session), so registration is vouched by a real company user. Residual: no PoP, any company user can overwrite another's key, silent overwrites and no key-change detection (append-only log deferred).
+   **Status: mitigated.** Registration is a two-step proof-of-possession: `POST /keys` returns a 32-byte challenge HPKE-sealed to the claimed key (derived statelessly from the KT signing key via HKDF), and the key is stored and signed only when `POST /keys/confirm` presents the decrypted proof. All three KT write endpoints (`/keys`, `/keys/confirm`, `/keys/revoke`) require Authelia (nginx regex location) and the KT server itself enforces `Remote-Email` == body email (401/403), so substitution now needs both the claimed private key and a matching authenticated identity. Residual: silent overwrites remain possible for the legitimate owner; no client-side key-change warnings or append-only log (deferred).
 
 2. **Mailbox isolation is proxy-only** — the server blindly trusts `Remote-Email` (server/main.go:108-116), and compose publishes the raw server ports (`"8000:8000"`, `"9000:9000"`). Anyone reaching those ports reads any mailbox by setting the header. Defense-in-depth: server should authenticate the proxy's assertion (signed header/mTLS), or the ports shouldn't be published.
 
@@ -34,7 +34,7 @@ Review of the current implementation (client, server, KT, nginx/Authelia stack),
 
 8. **No key lifecycle** — `issued_at` is signed but never checked; no expiry, rotation, or revocation. Stale keys trusted forever.
 
-   **Status: partially addressed.** `ank rotate` added: explicit rotation publishes the new key to KT and retains the old one in a config keyring, so pre-rotation mail stays readable. Expiry, revocation, and KT-side freshness checks remain open.
+   **Status: partially addressed.** `ank rotate` publishes the new key via the PoP flow and retains the old one in a config keyring, so pre-rotation mail stays readable. Manual revocation added: `POST /keys/revoke` (Authelia + email match) stamps `revoked_at`; the client refuses to send to revoked keys, read-side verification treats revoked entries as `(unverified)`, and re-registration clears the revocation. Expiry and KT-side freshness checks remain open (rotation + keyring is the chosen lifecycle).
 
 ## Low
 

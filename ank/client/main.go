@@ -44,6 +44,7 @@ type keyEntry struct {
 	PublicKey string `json:"public_key"`
 	Signature string `json:"signature"`
 	IssuedAt  string `json:"issued_at"`
+	RevokedAt string `json:"revoked_at"`
 }
 
 type envelope struct {
@@ -186,6 +187,71 @@ func decryptWithKeyring(config userConfig, info, ciphertextB64 string) (string, 
 	return "", fmt.Errorf("decryption failed")
 }
 
+// popInfo labels the KT proof-of-possession challenge, matching the server.
+const popInfo = "ank-kt-pop"
+
+// openChallenge opens a KT proof-of-possession challenge sealed to our key.
+func openChallenge(privateKeyB64, challengeB64 string) ([]byte, error) {
+	private, err := base64.StdEncoding.DecodeString(privateKeyB64)
+	if err != nil {
+		return nil, err
+	}
+	if len(private) != 32 {
+		return nil, fmt.Errorf("private key must be 32 bytes")
+	}
+	priv, err := hpkeKEM.NewPrivateKey(private)
+	if err != nil {
+		return nil, err
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(challengeB64)
+	if err != nil {
+		return nil, err
+	}
+	return hpke.Open(priv, hpkeKDF, hpkeAEAD, []byte(popInfo), ciphertext)
+}
+
+// publishKey registers the config's public key at KT via the two-step
+// proof-of-possession flow: request a challenge, decrypt it, confirm.
+func publishKey(domains map[string]domainConfig, config userConfig) {
+	domain := ank.DomainOf(config.Email)
+	kt := endpoint(domains, domain, "kt")
+	response, err := apiRequest("POST", kt+"/keys", map[string]string{"email": config.Email, "public_key": config.PublicKey}, config.Email, domain)
+	if err != nil {
+		if errors.Is(err, errNotLoggedIn) {
+			fail("KT registration requires login — run: ank login, then retry")
+		}
+		fail("key transparency unreachable: %v", err)
+	}
+	if response.StatusCode != 200 {
+		response.Body.Close()
+		fail("key transparency registration failed: %d", response.StatusCode)
+	}
+	var chal struct {
+		Challenge string `json:"challenge"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&chal); err != nil {
+		response.Body.Close()
+		fail("bad KT response: %v", err)
+	}
+	response.Body.Close()
+	proof, err := openChallenge(config.PrivateKey, chal.Challenge)
+	if err != nil {
+		fail("proof-of-possession failed: %v", err)
+	}
+	response, err = apiRequest("POST", kt+"/keys/confirm", map[string]string{
+		"email":      config.Email,
+		"public_key": config.PublicKey,
+		"proof":      base64.StdEncoding.EncodeToString(proof),
+	}, config.Email, domain)
+	if err != nil {
+		fail("key transparency unreachable: %v", err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		fail("proof-of-possession rejected: %d", response.StatusCode)
+	}
+}
+
 var apiHTTP = &http.Client{
 	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -326,7 +392,6 @@ func cmdRegister(args []string) {
 	domains := loadDomains()
 	domain := ank.DomainOf(email)
 	server := endpoint(domains, domain, "server")
-	kt := endpoint(domains, domain, "kt")
 
 	var config userConfig
 	_ = readJSONFile(configPath, &config)
@@ -345,8 +410,6 @@ func cmdRegister(args []string) {
 			PublicKey:  base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()),
 		}
 	}
-	publicKeyB64 := config.PublicKey
-
 	if dir := filepath.Dir(configPath); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			fail("%v", err)
@@ -354,18 +417,9 @@ func cmdRegister(args []string) {
 	}
 	writeFile(configPath, config)
 
-	response, err := apiRequest("POST", kt+"/keys", map[string]string{"email": email, "public_key": publicKeyB64}, email, domain)
-	if err != nil {
-		if errors.Is(err, errNotLoggedIn) {
-			fail("KT registration requires login — run: ank login, then re-run: ank register EMAIL")
-		}
-		fail("key transparency unreachable: %v", err)
-	}
-	response.Body.Close()
-	if response.StatusCode != 200 {
-		fail("key transparency registration failed: %d", response.StatusCode)
-	}
-	response, err = apiRequest("POST", server+"/users", map[string]string{
+	publishKey(domains, config)
+
+	response, err := apiRequest("POST", server+"/users", map[string]string{
 		"email_hash": ank.EmailHash(email),
 	}, email, domain)
 	if err != nil {
@@ -394,6 +448,9 @@ func cmdSend(args []string) {
 	recipient, found := lookupKey(endpoint(domains, toDomain, "kt"), *to)
 	if !found {
 		fail("no public key for %s", *to)
+	}
+	if recipient.RevokedAt != "" {
+		fail("recipient key for %s is revoked", *to)
 	}
 
 	payload, err := json.Marshal(envelope{
@@ -496,7 +553,7 @@ func cmdRead(args []string) {
 		}
 		status := "unverified"
 		if ktURL, ok := domainEndpoint(domains, ank.DomainOf(env.From), "kt"); ok {
-			if entry, found := lookupKey(ktURL, env.From); found && entry.EmailHash == ank.EmailHash(env.From) && entry.PublicKey == env.SenderPub {
+			if entry, found := lookupKey(ktURL, env.From); found && entry.RevokedAt == "" && entry.EmailHash == ank.EmailHash(env.From) && entry.PublicKey == env.SenderPub {
 				if pin := pinnedKTPublicKey(domains, ank.DomainOf(env.From)); pin != "" && verifyKTSignature(pin, entry) {
 					status = "verified"
 				}
@@ -511,11 +568,6 @@ func cmdRotate(args []string) {
 	fs.Parse(args)
 	config := loadConfig()
 	domains := loadDomains()
-	domain := ank.DomainOf(config.Email)
-	if domain == "" {
-		fail("cannot resolve domain: %s has no email", config.Email)
-	}
-	kt := endpoint(domains, domain, "kt")
 
 	priv, err := hpkeKEM.GenerateKey()
 	if err != nil {
@@ -525,28 +577,18 @@ func cmdRotate(args []string) {
 	if err != nil {
 		fail("key serialization failed: %v", err)
 	}
-	newPub := base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes())
 
-	response, err := apiRequest("POST", kt+"/keys", map[string]string{"email": config.Email, "public_key": newPub}, config.Email, domain)
-	if err != nil {
-		if errors.Is(err, errNotLoggedIn) {
-			fail("rotation requires login — run: ank login, then re-run: ank rotate")
-		}
-		fail("key transparency unreachable: %v", err)
-	}
-	response.Body.Close()
-	if response.StatusCode != 200 {
-		fail("key transparency registration failed: %d", response.StatusCode)
-	}
+	next := config
+	next.PublicKey = base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes())
+	next.PrivateKey = base64.StdEncoding.EncodeToString(privBytes)
+	publishKey(domains, next)
 
-	config.Keyring = append(config.Keyring, retiredKey{
+	next.Keyring = append(config.Keyring, retiredKey{
 		PublicKey:  config.PublicKey,
 		PrivateKey: config.PrivateKey,
 		RotatedAt:  time.Now().UTC().Format(time.RFC3339),
 	})
-	config.PublicKey = newPub
-	config.PrivateKey = base64.StdEncoding.EncodeToString(privBytes)
-	writeFile(configPath, config)
+	writeFile(configPath, next)
 	fmt.Println("rotated key; messages sent before rotation stay readable from the keyring")
 }
 

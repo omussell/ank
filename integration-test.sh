@@ -129,6 +129,10 @@ code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/messages/d
 check "unauth GET /messages bounced" "^302$" "$code"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/messages -H 'Content-Type: application/json' -d '{"recipient_hash":"deadbeef","ciphertext":"x"}')
 check "POST /messages bypass reaches server" "^404$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/keys/confirm -H 'Content-Type: application/json' -d '{}')
+check "unauth POST /keys/confirm bounced" "^302$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/keys/revoke -H 'Content-Type: application/json' -d '{}')
+check "unauth POST /keys/revoke bounced" "^302$" "$code"
 code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:9443/users/deadbeef)
 check "company2 unauth GET /users bounced" "^302$" "$code"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:9443/messages -H 'Content-Type: application/json' -d '{"recipient_hash":"deadbeef","ciphertext":"x"}')
@@ -171,6 +175,29 @@ MSG_AB2="ab2-$(date +%s)-$$"
 "$ANK" -config "$ALICE_CFG" send --to itest-bob@company2.org --message "$MSG_AB2" >/dev/null
 out=$("$ANK" -config "$BOB_CFG" read)
 check "rotate then send stays verified" "itest-alice@company1.com (verified): $MSG_AB2" "$out"
+
+# KT server-side identity enforcement and revocation, via the direct port
+# (the server requires Remote-Email to match the body email; the proxy adds
+# Authelia vouching on top).
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8001/keys -H 'Content-Type: application/json' -H 'Remote-Email: itest-alice@company1.com' -d '{"email":"itest-bob@company2.org","public_key":"x"}')
+check "KT registration rejects cross-email identity" "^403$" "$code"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8001/keys/confirm -H 'Content-Type: application/json' -H 'Remote-Email: itest-alice@company1.com' -d '{"email":"itest-alice@company1.com","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","proof":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}')
+check "KT confirm rejects bad proof" "^403$" "$code"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8001/keys/revoke -H 'Content-Type: application/json' -H 'Remote-Email: itest-bob@company2.org' -d '{"email":"itest-alice@company1.com"}')
+check "KT revoke rejects cross-email identity" "^403$" "$code"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8001/keys/revoke -H 'Content-Type: application/json' -H 'Remote-Email: itest-alice@company1.com' -d '{"email":"itest-alice@company1.com"}')
+check "KT revoke with matching identity" "^200$" "$code"
+
+set +e
+err=$("$ANK" -config "$BOB_CFG" send --to itest-alice@company1.com --message x 2>&1)
+set -e
+check "send to revoked key rejected" "recipient key for itest-alice@company1.com is revoked" "$err"
+
+# Re-registering clears the revocation and restores delivery.
+"$ANK" -config "$ALICE_CFG" register itest-alice@company1.com >/dev/null
+"$ANK" -config "$BOB_CFG" send --to itest-alice@company1.com --message "$MSG_BA" >/dev/null
+out=$("$ANK" -config "$ALICE_CFG" read)
+check "re-registration clears revocation" "itest-bob@company2.org (verified): $MSG_BA" "$out"
 
 set +e
 err=$("$ANK" -config "$ALICE_CFG" send --to ghost@company1.com --message x 2>&1)

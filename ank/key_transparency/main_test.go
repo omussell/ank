@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,56 @@ import (
 	"ank/internal/ank"
 )
 
+func testKeyPair(t *testing.T) (publicB64, privateB64 string) {
+	t.Helper()
+	priv, err := hpkeKEM.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privBytes, err := priv.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()), base64.StdEncoding.EncodeToString(privBytes)
+}
+
+func postJSON(t *testing.T, mux *http.ServeMux, path, email, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	if email != "" {
+		req.Header.Set("Remote-Email", email)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+// popRegister runs the two-step proof-of-possession flow server-side: it
+// asks for a challenge, derives the expected proof, and confirms.
+func popRegister(t *testing.T, mux *http.ServeMux, email, publicKeyB64 string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := postJSON(t, mux, "/keys", email, fmt.Sprintf(`{"email": %q, "public_key": %q}`, email, publicKeyB64))
+	if rec.Code != 200 {
+		t.Fatalf("POST /keys: got %d", rec.Code)
+	}
+	var chal struct{ Challenge string }
+	if err := json.NewDecoder(rec.Body).Decode(&chal); err != nil {
+		t.Fatal(err)
+	}
+	if chal.Challenge == "" {
+		t.Fatal("expected challenge in response")
+	}
+	proof, err := popChallenge(ank.EmailHash(email), publicKeyB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = postJSON(t, mux, "/keys/confirm", email, fmt.Sprintf(`{"email": %q, "public_key": %q, "proof": %q}`, email, publicKeyB64, base64.StdEncoding.EncodeToString(proof)))
+	if rec.Code != 200 {
+		t.Fatalf("POST /keys/confirm: got %d", rec.Code)
+	}
+	return rec
+}
+
 func TestKeyLifecycle(t *testing.T) {
 	var err error
 	db, err = openDB(filepath.Join(t.TempDir(), "test.db"))
@@ -21,28 +73,23 @@ func TestKeyLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := newMux()
-	body := `{"email": "alice@example.com", "public_key": "cHVibGxpY2tleQ=="}`
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/keys", strings.NewReader(body)))
-	if rec.Code != 200 {
-		t.Fatalf("POST /keys: got %d", rec.Code)
-	}
-	var reg map[string]string
-	json.NewDecoder(rec.Body).Decode(&reg)
-	digest := reg["email_hash"]
-	if digest == "" {
-		t.Fatal("expected email_hash in response")
-	}
+	publicB64, _ := testKeyPair(t)
+	digest := ank.EmailHash("alice@example.com")
 
-	rec = httptest.NewRecorder()
+	popRegister(t, mux, "alice@example.com", publicB64)
+
+	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/keys/"+digest, nil))
 	if rec.Code != 200 {
 		t.Fatalf("GET /keys: got %d", rec.Code)
 	}
 	var got map[string]string
 	json.NewDecoder(rec.Body).Decode(&got)
-	if got["public_key"] != "cHVibGxpY2tleQ==" {
+	if got["public_key"] != publicB64 {
 		t.Fatalf("unexpected public key: %v", got)
+	}
+	if got["revoked_at"] != "" {
+		t.Fatalf("expected unrevoked key, got %v", got)
 	}
 
 	rec = httptest.NewRecorder()
@@ -51,20 +98,13 @@ func TestKeyLifecycle(t *testing.T) {
 		t.Fatalf("expected 404 for unknown digest, got %d", rec.Code)
 	}
 
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/keys", strings.NewReader(`{"email": "alice@example.com", "public_key": "bmV3a2V5"}`)))
-	if rec.Code != 200 {
-		t.Fatalf("re-POST /keys: got %d", rec.Code)
-	}
-
+	newPublicB64, _ := testKeyPair(t)
+	popRegister(t, mux, "alice@example.com", newPublicB64)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/keys/"+digest, nil))
-	if rec.Code != 200 {
-		t.Fatalf("GET /keys after re-register: got %d", rec.Code)
-	}
 	got = nil
 	json.NewDecoder(rec.Body).Decode(&got)
-	if got["public_key"] != "bmV3a2V5" {
+	if got["public_key"] != newPublicB64 {
 		t.Fatalf("expected overwritten key, got %v", got)
 	}
 }
@@ -76,13 +116,11 @@ func TestKeySignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := newMux()
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/keys", strings.NewReader(`{"email": "alice@example.com", "public_key": "cHVibGxpY2tleQ=="}`)))
-	var reg map[string]string
-	json.NewDecoder(rec.Body).Decode(&reg)
-	digest := reg["email_hash"]
+	publicB64, _ := testKeyPair(t)
+	digest := ank.EmailHash("alice@example.com")
+	popRegister(t, mux, "alice@example.com", publicB64)
 
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/keys/"+digest, nil))
 	var entry map[string]string
 	json.NewDecoder(rec.Body).Decode(&entry)
@@ -109,6 +147,110 @@ func TestKeySignature(t *testing.T) {
 	}
 	if !ed25519.Verify(ed25519.PublicKey(pin), stmt, sig) {
 		t.Fatal("KT signature did not verify")
+	}
+}
+
+func TestIdentityEnforcement(t *testing.T) {
+	var err error
+	db, err = openDB(filepath.Join(t.TempDir(), "identity.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newMux()
+	publicB64, _ := testKeyPair(t)
+	body := fmt.Sprintf(`{"email": "alice@example.com", "public_key": %q}`, publicB64)
+
+	rec := postJSON(t, mux, "/keys", "", body)
+	if rec.Code != 401 {
+		t.Fatalf("expected 401 without identity header, got %d", rec.Code)
+	}
+	rec = postJSON(t, mux, "/keys", "mallory@example.com", body)
+	if rec.Code != 403 {
+		t.Fatalf("expected 403 for cross-email identity, got %d", rec.Code)
+	}
+	rec = postJSON(t, mux, "/keys/confirm", "mallory@example.com", fmt.Sprintf(`{"email": "alice@example.com", "public_key": %q, "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`, publicB64))
+	if rec.Code != 403 {
+		t.Fatalf("expected 403 for cross-email confirm, got %d", rec.Code)
+	}
+}
+
+func TestProofOfPossession(t *testing.T) {
+	var err error
+	db, err = openDB(filepath.Join(t.TempDir(), "pop.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newMux()
+	publicB64, _ := testKeyPair(t)
+	digest := ank.EmailHash("alice@example.com")
+
+	rec := postJSON(t, mux, "/keys", "alice@example.com", fmt.Sprintf(`{"email": "alice@example.com", "public_key": %q}`, publicB64))
+	if rec.Code != 200 {
+		t.Fatalf("POST /keys: got %d", rec.Code)
+	}
+
+	// Wrong proof: not accepted, nothing stored.
+	rec = postJSON(t, mux, "/keys/confirm", "alice@example.com", fmt.Sprintf(`{"email": "alice@example.com", "public_key": %q, "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`, publicB64))
+	if rec.Code != 403 {
+		t.Fatalf("expected 403 for bad proof, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/keys/"+digest, nil))
+	if rec.Code != 404 {
+		t.Fatalf("expected 404 before confirmation, got %d", rec.Code)
+	}
+
+	// Correct proof: stored and signed.
+	proof, err := popChallenge(digest, publicB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = postJSON(t, mux, "/keys/confirm", "alice@example.com", fmt.Sprintf(`{"email": "alice@example.com", "public_key": %q, "proof": %q}`, publicB64, base64.StdEncoding.EncodeToString(proof)))
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 for good proof, got %d", rec.Code)
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	var err error
+	db, err = openDB(filepath.Join(t.TempDir(), "revoke.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newMux()
+	publicB64, _ := testKeyPair(t)
+	digest := ank.EmailHash("alice@example.com")
+	popRegister(t, mux, "alice@example.com", publicB64)
+
+	rec := postJSON(t, mux, "/keys/revoke", "mallory@example.com", `{"email": "alice@example.com"}`)
+	if rec.Code != 403 {
+		t.Fatalf("expected 403 for cross-email revoke, got %d", rec.Code)
+	}
+	rec = postJSON(t, mux, "/keys/revoke", "nobody@example.com", `{"email": "nobody@example.com"}`)
+	if rec.Code != 404 {
+		t.Fatalf("expected 404 for unknown key, got %d", rec.Code)
+	}
+	rec = postJSON(t, mux, "/keys/revoke", "alice@example.com", `{"email": "alice@example.com"}`)
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 for revoke, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/keys/"+digest, nil))
+	var got map[string]string
+	json.NewDecoder(rec.Body).Decode(&got)
+	if got["revoked_at"] == "" {
+		t.Fatalf("expected revoked_at to be set, got %v", got)
+	}
+
+	// Re-registering clears the revocation.
+	popRegister(t, mux, "alice@example.com", publicB64)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/keys/"+digest, nil))
+	got = nil
+	json.NewDecoder(rec.Body).Decode(&got)
+	if got["revoked_at"] != "" {
+		t.Fatalf("expected revocation cleared after re-register, got %v", got)
 	}
 }
 
