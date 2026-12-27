@@ -134,6 +134,34 @@ func TestVerifyKTSignature(t *testing.T) {
 	}
 }
 
+func TestDecryptWithKeyring(t *testing.T) {
+	oldPub, oldPriv, err := box.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPub, newPriv, err := box.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext, err := encryptTo(base64.StdEncoding.EncodeToString(oldPub[:]), "old mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := userConfig{
+		Email:      "alice@company1.com",
+		PublicKey:  base64.StdEncoding.EncodeToString(newPub[:]),
+		PrivateKey: base64.StdEncoding.EncodeToString(newPriv[:]),
+		Keyring: []retiredKey{{
+			PublicKey:  base64.StdEncoding.EncodeToString(oldPub[:]),
+			PrivateKey: base64.StdEncoding.EncodeToString(oldPriv[:]),
+		}},
+	}
+	plaintext, err := decryptWithKeyring(config, ciphertext)
+	if err != nil || plaintext != "old mail" {
+		t.Fatalf("keyring fallback failed: %v %q", err, plaintext)
+	}
+}
+
 func TestEnvelopeRoundtrip(t *testing.T) {
 	payload, err := json.Marshal(envelope{
 		From:      "alice@company1.com",

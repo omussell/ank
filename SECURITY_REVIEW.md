@@ -26,11 +26,15 @@ Review of the current implementation (client, server, KT, nginx/Authelia stack),
 
 6. **Secrets at rest are plaintext** — `~/.ank/config.json` (private key) and session cookies are 0644 JSON; `--password` on the CLI leaks via process list/history. Encrypt at rest / restrict perms / prompt-only password.
 
+   **Status: accepted for the testing phase.** Plaintext on disk is only while running tests/development; production runs on hardened servers (SELinux / strict container policies) where local-file access is out of scope, same rationale as #2.
+
 7. **KT pin is optional** — `pin == "" || verifyKTSignature(...)` (client/main.go:470) silently trusts an unpinned domain. Should fail closed.
 
    **Status: fixed.** Verification now requires a pin; domains without `kt_public_key` always report `(unverified)`.
 
 8. **No key lifecycle** — `issued_at` is signed but never checked; no expiry, rotation, or revocation. Stale keys trusted forever.
+
+   **Status: partially addressed.** `ank rotate` added: explicit rotation publishes the new key to KT and retains the old one in a config keyring, so pre-rotation mail stays readable. Expiry, revocation, and KT-side freshness checks remain open.
 
 ## Low
 

@@ -73,10 +73,17 @@ func writeFile(path string, value any) {
 	}
 }
 
-type userConfig struct {
-	Email      string `json:"email"`
-	PrivateKey string `json:"private_key"`
+type retiredKey struct {
 	PublicKey  string `json:"public_key"`
+	PrivateKey string `json:"private_key"`
+	RotatedAt  string `json:"rotated_at"`
+}
+
+type userConfig struct {
+	Email      string       `json:"email"`
+	PrivateKey string       `json:"private_key"`
+	PublicKey  string       `json:"public_key"`
+	Keyring    []retiredKey `json:"keyring,omitempty"`
 }
 
 var configPath string
@@ -158,6 +165,20 @@ func decrypt(publicKeyB64, privateKeyB64, ciphertextB64 string) (string, error) 
 		return "", fmt.Errorf("decryption failed")
 	}
 	return string(plaintext), nil
+}
+
+// decryptWithKeyring tries the active keypair first, then retired keyring
+// entries, so messages encrypted before a rotation stay readable.
+func decryptWithKeyring(config userConfig, ciphertextB64 string) (string, error) {
+	if plaintext, err := decrypt(config.PublicKey, config.PrivateKey, ciphertextB64); err == nil {
+		return plaintext, nil
+	}
+	for _, k := range config.Keyring {
+		if plaintext, err := decrypt(k.PublicKey, k.PrivateKey, ciphertextB64); err == nil {
+			return plaintext, nil
+		}
+	}
+	return "", fmt.Errorf("decryption failed")
 }
 
 var apiHTTP = &http.Client{
@@ -454,7 +475,7 @@ func cmdRead(args []string) {
 		return
 	}
 	for _, m := range selected {
-		plaintext, err := decrypt(config.PublicKey, config.PrivateKey, m.Ciphertext)
+		plaintext, err := decryptWithKeyring(config, m.Ciphertext)
 		if err != nil {
 			fmt.Printf("[%s] <undecryptable>\n", m.CreatedAt)
 			continue
@@ -474,6 +495,46 @@ func cmdRead(args []string) {
 		}
 		fmt.Printf("[%s] %s (%s): %s\n", m.CreatedAt, env.From, status, env.Body)
 	}
+}
+
+func cmdRotate(args []string) {
+	fs := flag.NewFlagSet("rotate", flag.ExitOnError)
+	fs.Parse(args)
+	config := loadConfig()
+	domains := loadDomains()
+	domain := ank.DomainOf(config.Email)
+	if domain == "" {
+		fail("cannot resolve domain: %s has no email", config.Email)
+	}
+	kt := endpoint(domains, domain, "kt")
+
+	publicKey, privateKey, err := box.GenerateKey(rand.Reader)
+	if err != nil {
+		fail("key generation failed: %v", err)
+	}
+	newPub := base64.StdEncoding.EncodeToString(publicKey[:])
+
+	response, err := apiRequest("POST", kt+"/keys", map[string]string{"email": config.Email, "public_key": newPub}, config.Email, domain)
+	if err != nil {
+		if errors.Is(err, errNotLoggedIn) {
+			fail("rotation requires login — run: ank login, then re-run: ank rotate")
+		}
+		fail("key transparency unreachable: %v", err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		fail("key transparency registration failed: %d", response.StatusCode)
+	}
+
+	config.Keyring = append(config.Keyring, retiredKey{
+		PublicKey:  config.PublicKey,
+		PrivateKey: config.PrivateKey,
+		RotatedAt:  time.Now().UTC().Format(time.RFC3339),
+	})
+	config.PublicKey = newPub
+	config.PrivateKey = base64.StdEncoding.EncodeToString(privateKey[:])
+	writeFile(configPath, config)
+	fmt.Println("rotated key; messages sent before rotation stay readable from the keyring")
 }
 
 func cmdWhoami() {
@@ -561,12 +622,14 @@ func main() {
 	flag.Parse()
 	rest := flag.Args()
 	if len(rest) < 1 {
-		fail("usage: ank [-config PATH] <register|send|read|login|whoami>")
+		fail("usage: ank [-config PATH] <register|rotate|send|read|login|whoami>")
 	}
 	args := rest[1:]
 	switch rest[0] {
 	case "register":
 		cmdRegister(args)
+	case "rotate":
+		cmdRotate(args)
 	case "send":
 		cmdSend(args)
 	case "read":

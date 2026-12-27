@@ -163,6 +163,15 @@ check "wrong KT pin downgrades to unverified" "itest-alice@company1.com (unverif
 out=$("$ANK" -config "$ALICE_CFG" read)
 check "bob -> alice delivered and verified" "itest-bob@company2.org (verified): $MSG_BA" "$out"
 
+# Key rotation: KT gets the new key; mail sent before rotation stays readable.
+"$ANK" -config "$ALICE_CFG" rotate >/dev/null
+out=$("$ANK" -config "$ALICE_CFG" read)
+check "pre-rotation mail readable via keyring" "itest-bob@company2.org (verified): $MSG_BA" "$out"
+MSG_AB2="ab2-$(date +%s)-$$"
+"$ANK" -config "$ALICE_CFG" send --to itest-bob@company2.org --message "$MSG_AB2" >/dev/null
+out=$("$ANK" -config "$BOB_CFG" read)
+check "rotate then send stays verified" "itest-alice@company1.com (verified): $MSG_AB2" "$out"
+
 set +e
 err=$("$ANK" -config "$ALICE_CFG" send --to ghost@company1.com --message x 2>&1)
 set -e
