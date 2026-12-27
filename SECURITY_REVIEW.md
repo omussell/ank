@@ -1,24 +1,34 @@
 # Security & Privacy Review
 
-Review of the current implementation (client, server, KT, nginx/Authelia stack), roughly by severity.
+Review of the current implementation (client, server, KT, nginx/Authelia stack), roughly by severity. Statuses updated after the hardening pass: KT registration now vouched by Authelia, client crypto hardened (fail-closed pin, low-order rejection). Accepted items record their rationale.
 
 ## High
 
 1. **KT key substitution / squatting** — `POST /keys` (key_transparency/main.go:109) is unauthenticated, accepts any `{email, public_key}`, and overwrites existing entries (`ON CONFLICT DO UPDATE`, :119). No proof-of-possession of the private key, no email-ownership proof. Anyone can pre-register or re-register `bob@company2.org` with their own key and receive all his mail. The client pin defeats a *forged* KT, not a *compromised/malicious* KT signing attacker keys with its real signing key — and senders have no TOFU cache, so recipient-key swaps are invisible (read-side verification only catches sender impersonation). Fix: PoP challenge at registration, client-side key-change warnings, ideally an append-only log with signed consistency proofs.
 
+   **Status: partially mitigated.** `POST /keys` now goes through Authelia forward-auth (nginx splits `= /keys` authed vs `/keys/` public; client attaches the session), so registration is vouched by a real company user. Residual: no PoP, any company user can overwrite another's key, silent overwrites and no key-change detection (append-only log deferred).
+
 2. **Mailbox isolation is proxy-only** — the server blindly trusts `Remote-Email` (server/main.go:108-116), and compose publishes the raw server ports (`"8000:8000"`, `"9000:9000"`). Anyone reaching those ports reads any mailbox by setting the header. Defense-in-depth: server should authenticate the proxy's assertion (signed header/mTLS), or the ports shouldn't be published.
 
+   **Status: accepted.** Production deployment assumes a strict firewall (only NGINX→ank reachable), TLS with trusted certificates, and hardened hosts (SELinux / strict container policies). The trust model is then "NGINX + Authelia are correct and uncompromised" — standard for reverse-auth architectures; server-side assertion signing adds little against an attacker who already controls the host. Regression tests in `integration-test.sh` verify every ank route bounces unauthenticated requests except documented bypasses.
+
 3. **Open inbound delivery** — `POST /messages` bypasses Authelia by design, with no rate limiting, no sender registration check, and recipient hashes are enumerable (see #4). Trivial spam/storage-DoS vector against any user.
+
+   **Status: accepted.** Open inbound delivery is intentional (SMTP-like); rate limiting is handled upstream by a load balancer/WAF. The sender check referenced here is the recipient-side `(verified)`/`(unverified)` label at read time, not a delivery gate — anonymous senders are a design tradeoff, so low-volume targeted spam can only be labeled, not filtered server-side.
 
 ## Medium
 
 4. **`blake3(email)` is a fast, unsalted hash of a low-entropy identifier** — the server's recipient hashes and KT's `email_hash` are offline-brute-forceable; the public `GET /keys/{digest}` even lets anyone enumerate *which* addresses are registered plus their keys. Fine against outsiders, useless against the operator. If operator-honesty is out of scope, document that explicitly.
+
+   **Status: accepted — by design, like DNSSEC NSEC3.** The KT only offers point lookups (no ordered traversal, so no zone-walking equivalent), and the existence oracle is a directory feature, not a leak. A secret salt is impossible because senders compute recipient hashes locally (any salt would be public); offline dictionary-checking against a leaked directory is inherent to client-side routing.
 
 5. **No forward secrecy** — every message's shared secret derives from Bob's long-term key; leak it once, all past mail decrypts. (Alice's ephemeral side is fine; Bob's isn't.)
 
 6. **Secrets at rest are plaintext** — `~/.ank/config.json` (private key) and session cookies are 0644 JSON; `--password` on the CLI leaks via process list/history. Encrypt at rest / restrict perms / prompt-only password.
 
 7. **KT pin is optional** — `pin == "" || verifyKTSignature(...)` (client/main.go:470) silently trusts an unpinned domain. Should fail closed.
+
+   **Status: fixed.** Verification now requires a pin; domains without `kt_public_key` always report `(unverified)`.
 
 8. **No key lifecycle** — `issued_at` is signed but never checked; no expiry, rotation, or revocation. Stale keys trusted forever.
 
@@ -27,6 +37,8 @@ Review of the current implementation (client, server, KT, nginx/Authelia stack),
 9. KT access metadata (who looks up whom, when) and public directory existence leakage.
 
 10. `box.Seal` panics on low-order points (client/main.go:134) — a malicious KT entry crashes the sender; validate instead.
+
+    **Status: fixed.** Sealed box now uses `box.SealAnonymous`/`box.OpenAnonymous`, which error (not panic) on low-order recipient keys; 32-byte key-length checks added.
 
 11. No dedup/ack — server can drop, duplicate, or reorder messages (inherent to store-and-forward, but worth documenting).
 
