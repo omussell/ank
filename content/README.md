@@ -2,6 +2,7 @@
 title: Home
 ---
 
+![ank](logo.svg)
 
 Ank, named after ankylosaurus, armoured dinosaur
 
