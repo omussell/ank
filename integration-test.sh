@@ -236,5 +236,22 @@ err=$("$ANK" -config "$ALICE_CFG" send --to ghost@company1.com --message x 2>&1)
 set -e
 check "send to unregistered user rejected" "no public key for ghost@company1.com" "$err"
 
+# Append-only KT log: public audit endpoints, and head/entries grow on rotation
+# (independent auditors fetch the log + signed head without auth).
+log_before=$(curl -sk https://127.0.0.1:8443/keys/log | jq '.entries | length')
+head_before=$(curl -sk https://127.0.0.1:8443/keys/head | jq -r .seq)
+"$ANK" -config "$ALICE_CFG" rotate >/dev/null
+log_after=$(curl -sk https://127.0.0.1:8443/keys/log | jq '.entries | length')
+head_after=$(curl -sk https://127.0.0.1:8443/keys/head | jq -r .seq)
+if [ "$head_after" -gt "$head_before" ] && [ "$log_after" -eq $((log_before + 1)) ]; then grew=true; else grew=false; fi
+check "KT log head and entries grow across rotation" "^true$" "$grew"
+code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/keys/head)
+check "KT head endpoint public" "^200$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/keys/log)
+check "KT log endpoint public" "^200$" "$code"
+digest=$(curl -sk https://127.0.0.1:8443/keys/log | jq -r '(.entries | last).email_hash')
+code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:8443/keys/$digest/history")
+check "KT per-user history endpoint public" "^200$" "$code"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

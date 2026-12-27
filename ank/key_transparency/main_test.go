@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -38,6 +39,56 @@ func postJSON(t *testing.T, mux *http.ServeMux, path, email, body string) *httpt
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec
+}
+
+func getJSON(t *testing.T, mux *http.ServeMux, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	return rec
+}
+
+// recomputeHead rebuilds the hash chain from served log records, the way an
+// external auditor would.
+func recomputeHead(t *testing.T, records []logRecord) string {
+	t.Helper()
+	prev := hex.EncodeToString(genesisHead())
+	for _, rec := range records {
+		prev = computeHead(prev, logEntry{Seq: rec.Seq, EmailHash: rec.EmailHash, PublicKey: rec.PublicKey, IssuedAt: rec.IssuedAt, Type: rec.Type})
+	}
+	return prev
+}
+
+func fetchHead(t *testing.T, mux *http.ServeMux) (seq int64, head, signature string) {
+	t.Helper()
+	rec := getJSON(t, mux, "/keys/head")
+	if rec.Code != 200 {
+		t.Fatalf("GET /keys/head: got %d", rec.Code)
+	}
+	var body struct {
+		Seq       int64  `json:"seq"`
+		Head      string `json:"head"`
+		Signature string `json:"signature"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Seq, body.Head, body.Signature
+}
+
+func fetchLog(t *testing.T, mux *http.ServeMux, path string) []logRecord {
+	t.Helper()
+	rec := getJSON(t, mux, path)
+	if rec.Code != 200 {
+		t.Fatalf("GET %s: got %d", path, rec.Code)
+	}
+	var body struct {
+		Entries []logRecord `json:"entries"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Entries
 }
 
 // popRegister runs the two-step proof-of-possession flow server-side: it
@@ -105,8 +156,154 @@ func TestKeyLifecycle(t *testing.T) {
 	got = nil
 	json.NewDecoder(rec.Body).Decode(&got)
 	if got["public_key"] != newPublicB64 {
-		t.Fatalf("expected overwritten key, got %v", got)
+		t.Fatalf("expected latest key after rotation, got %v", got)
 	}
+}
+
+func TestAppendOnlyHistory(t *testing.T) {
+	var err error
+	db, err = openDB(filepath.Join(t.TempDir(), "hist.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newMux()
+	digest := ank.EmailHash("alice@example.com")
+
+	key1, _ := testKeyPair(t)
+	key2, _ := testKeyPair(t)
+	key3, _ := testKeyPair(t)
+
+	popRegister(t, mux, "alice@example.com", key1)
+	popRegister(t, mux, "alice@example.com", key2) // rotation
+	postJSON(t, mux, "/keys/revoke", "alice@example.com", `{"email": "alice@example.com"}`)
+	popRegister(t, mux, "alice@example.com", key3) // re-register after revoke
+
+	entries := fetchLog(t, mux, "/keys/"+digest+"/history")
+	if len(entries) != 4 {
+		t.Fatalf("expected 4 history entries, got %d", len(entries))
+	}
+	wantTypes := []string{"key", "key", "revoke", "key"}
+	wantKeys := []string{key1, key2, "", key3}
+	for i, e := range entries {
+		if e.Type != wantTypes[i] {
+			t.Fatalf("entry %d: type %q, want %q", i, e.Type, wantTypes[i])
+		}
+		if e.PublicKey != wantKeys[i] {
+			t.Fatalf("entry %d: public key %q, want %q", i, e.PublicKey, wantKeys[i])
+		}
+		if e.Seq != int64(i+1) {
+			t.Fatalf("entry %d: seq %d, want %d", i, e.Seq, i+1)
+		}
+	}
+
+	rec := getJSON(t, mux, "/keys/"+digest)
+	var got map[string]string
+	json.NewDecoder(rec.Body).Decode(&got)
+	if got["public_key"] != key3 {
+		t.Fatalf("current key should be key3, got %v", got)
+	}
+	if got["revoked_at"] != "" {
+		t.Fatalf("re-registration should clear revocation, got %v", got)
+	}
+}
+
+func TestLogHeadChain(t *testing.T) {
+	var err error
+	db, err = openDB(filepath.Join(t.TempDir(), "chain.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newMux()
+	popRegister(t, mux, "alice@example.com", mustKeyPair(t))
+	popRegister(t, mux, "bob@example.com", mustKeyPair(t))
+
+	seq, head, headSig := fetchHead(t, mux)
+	entries := fetchLog(t, mux, "/keys/log")
+	if int(seq) != len(entries) {
+		t.Fatalf("head seq %d != %d entries", seq, len(entries))
+	}
+	if got := recomputeHead(t, entries); got != head {
+		t.Fatalf("recomputed head %s != served head %s", got, head)
+	}
+
+	// Head signature must verify against the KT's own public key.
+	pinRec := getJSON(t, mux, "/key")
+	var keyPub map[string]string
+	json.NewDecoder(pinRec.Body).Decode(&keyPub)
+	pin, err := base64.StdEncoding.DecodeString(keyPub["public_key"])
+	if err != nil || len(pin) != ed25519.PublicKeySize {
+		t.Fatalf("bad KT signing key: %v", keyPub)
+	}
+	stmt, _ := json.Marshal(logHeadStatement{Seq: seq, Head: head})
+	sig, err := base64.StdEncoding.DecodeString(headSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(ed25519.PublicKey(pin), stmt, sig) {
+		t.Fatal("head signature did not verify")
+	}
+}
+
+func TestHeadExtendsAcrossRotation(t *testing.T) {
+	var err error
+	db, err = openDB(filepath.Join(t.TempDir(), "extend.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newMux()
+	popRegister(t, mux, "alice@example.com", mustKeyPair(t))
+
+	seq1, head1, _ := fetchHead(t, mux)
+	log1 := fetchLog(t, mux, "/keys/log")
+
+	popRegister(t, mux, "alice@example.com", mustKeyPair(t)) // rotate
+
+	seq2, head2, _ := fetchHead(t, mux)
+	log2 := fetchLog(t, mux, "/keys/log")
+
+	if seq2 <= seq1 || head1 == head2 {
+		t.Fatalf("head did not extend: (%d,%s) -> (%d,%s)", seq1, head1, seq2, head2)
+	}
+	if len(log2) != len(log1)+1 {
+		t.Fatalf("log should grow by one entry, got %d -> %d", len(log1), len(log2))
+	}
+	// Prior entries must be unchanged (append-only prefix).
+	for i := range log1 {
+		if log1[i].Seq != log2[i].Seq || log1[i].PublicKey != log2[i].PublicKey || log1[i].Type != log2[i].Type {
+			t.Fatalf("entry %d changed across rotation", i)
+		}
+	}
+}
+
+func TestLogFromParam(t *testing.T) {
+	var err error
+	db, err = openDB(filepath.Join(t.TempDir(), "from.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newMux()
+	popRegister(t, mux, "alice@example.com", mustKeyPair(t))
+	popRegister(t, mux, "alice@example.com", mustKeyPair(t))
+	popRegister(t, mux, "alice@example.com", mustKeyPair(t))
+
+	entries := fetchLog(t, mux, "/keys/log?from=2")
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries from seq 2, got %d", len(entries))
+	}
+	if entries[0].Seq != 2 || entries[1].Seq != 3 {
+		t.Fatalf("unexpected seqs: %d, %d", entries[0].Seq, entries[1].Seq)
+	}
+
+	rec := getJSON(t, mux, "/keys/log?from=bogus")
+	if rec.Code != 400 {
+		t.Fatalf("expected 400 for bad from, got %d", rec.Code)
+	}
+}
+
+func mustKeyPair(t *testing.T) string {
+	t.Helper()
+	pub, _ := testKeyPair(t)
+	return pub
 }
 
 func TestKeySignature(t *testing.T) {

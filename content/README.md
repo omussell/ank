@@ -16,7 +16,7 @@ It would start small and be based on HTTP requests only so that a CLI/TUI/GUI co
 Each domain runs two services:
 
 - **ANK server** (sqlite): `users(email_hash)` and `messages(recipient_hash, ciphertext, created_at)`. No plaintext emails and no sender identity — only `blake3` hashes and ciphertext.
-- **Key transparency (KT) server** (sqlite): a `blake3(email) -> public_key` directory of X25519 public keys.
+- **Key transparency (KT) server** (sqlite): a `blake3(email) -> public_key` directory of X25519 public keys, kept as an append-only log (every publication/revocation is an immutable record) with a signed hash-chain head that independent auditors can verify publicly.
 
 The client (`ank` CLI) assumes one user per config file. By default it uses `~/.ank/config.json` (email address plus key material); a `-config PATH` flag selects a different config file, which is how multiple clients are run at the same time. Domain endpoints come from `~/.ank/domains.json`, mapping each domain to its `{server, kt}` URLs (a stand-in for the target DNS A records).
 
