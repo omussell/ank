@@ -160,12 +160,14 @@ async function lookupKey(email, hash) {
   return r.json();
 }
 
-async function send(to, body) {
+async function send(to, body, replyToKey) {
   const toHash = go("ankEmailHash", to);
   const entry = await lookupKey(to, toHash);
   if (!entry) throw new Error("no public key for " + to);
   if (entry.revoked_at) throw new Error("recipient key for " + to + " is revoked");
-  const payload = JSON.stringify({ from: session.email, sender_pub: session.cfg.public_key, body });
+  const envelope = { from: session.email, sender_pub: session.cfg.public_key, body };
+  if (replyToKey) envelope.reply_to = replyToKey;
+  const payload = JSON.stringify(envelope);
   const ciphertext = go("ankSeal", entry.public_key, toHash, payload);
   const r = await api("POST", origin(to) + "/messages", { recipient_hash: toHash, ciphertext });
   if (r.status !== 201) throw new Error("send failed: " + r.status);
@@ -207,6 +209,7 @@ async function verifySender(from, senderPub) {
 
 let messages = [];
 let selected = null; // ciphertext of the message open in the detail pane
+let replyTo = null; // ciphertext key of the message being replied to, if any
 
 async function refreshInbox() {
   const hash = go("ankEmailHash", session.email);
@@ -222,10 +225,11 @@ async function refreshInbox() {
         from: env.from,
         pub: env.sender_pub,
         body: env.body,
+        replyTo: env.reply_to || null,
         verified: undefined,
       };
     } catch {
-      return { key: m.ciphertext, created_at: m.created_at, from: "<undecryptable>", pub: null, body: null, verified: undefined };
+      return { key: m.ciphertext, created_at: m.created_at, from: "<undecryptable>", pub: null, body: null, replyTo: null, verified: undefined };
     }
   });
   renderList();
@@ -264,6 +268,60 @@ function renderList() {
   }
 }
 
+function resetCompose() {
+  $("cm-to").value = "";
+  $("cm-body").value = "";
+  $("chain").innerHTML = "";
+  replyTo = null;
+}
+
+// renderChain stacks the replied-to message and its ancestors below the
+// draft, walking reply_to links, so the compose box reads as a thread.
+function renderChain(m) {
+  const el = $("chain");
+  el.innerHTML = "";
+  const blocks = [];
+  let cur = m;
+  for (let depth = 0; cur && depth < 20; depth++) {
+    blocks.push(cur);
+    cur = cur.replyTo ? messages.find((x) => x.key === cur.replyTo) : null;
+  }
+  for (const b of blocks) {
+    const div = document.createElement("div");
+    div.className = "chain-block";
+    const head = document.createElement("div");
+    head.className = "chain-head";
+    const from = document.createElement("strong");
+    from.textContent = b.from;
+    const dt = document.createElement("span");
+    dt.className = "date";
+    dt.textContent = b.created_at;
+    head.append(from, dt);
+    const body = document.createElement("p");
+    body.className = "chain-body";
+    body.textContent = b.body === null ? "(undecryptable)" : b.body;
+    div.append(head, body);
+    el.appendChild(div);
+  }
+}
+
+function prefillCompose(m, reply) {
+  if (reply) {
+    $("cm-to").value = m.from;
+    $("cm-body").value = "";
+    replyTo = m.key;
+    renderChain(m);
+    $("cm-body").focus();
+  } else {
+    $("cm-to").value = "";
+    $("cm-body").value =
+      "---------- Forwarded message ----------\nFrom: " + m.from + "\nDate: " + m.created_at + "\n\n" + (m.body || "");
+    replyTo = null;
+    $("chain").innerHTML = "";
+    $("cm-to").focus();
+  }
+}
+
 async function renderDetail() {
   const v = $("msg-view");
   const m = messages.find((x) => x.key === selected);
@@ -284,6 +342,19 @@ async function renderDetail() {
   dt.className = "date";
   dt.textContent = m.created_at;
   h.append(from, badge, dt);
+  if (m.body !== null) {
+    const spacer = document.createElement("span");
+    spacer.className = "spacer";
+    const reply = document.createElement("button");
+    reply.type = "button";
+    reply.textContent = "Reply";
+    reply.addEventListener("click", () => prefillCompose(m, true));
+    const fwd = document.createElement("button");
+    fwd.type = "button";
+    fwd.textContent = "Forward";
+    fwd.addEventListener("click", () => prefillCompose(m, false));
+    h.append(spacer, reply, fwd);
+  }
   const p = document.createElement("p");
   p.className = "body";
   p.textContent = m.body === null ? "(undecryptable)" : m.body;
@@ -367,9 +438,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("compose-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     try {
-      await send($("cm-to").value.trim().toLowerCase(), $("cm-body").value);
+      await send($("cm-to").value.trim().toLowerCase(), $("cm-body").value, replyTo);
       status("sent");
-      $("cm-body").value = "";
+      resetCompose();
     } catch (e) {
       status(e.message, true);
     }

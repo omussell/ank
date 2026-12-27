@@ -30,11 +30,6 @@
   </section>
 
   <section id="app" hidden>
-    <form id="compose-form" class="row">
-      <input id="cm-to" type="email" placeholder="to" required>
-      <textarea id="cm-body" placeholder="message" required rows="1"></textarea>
-      <button type="submit">Send</button>
-    </form>
     <div class="row" id="toolbar">
       <button id="register" hidden>Register</button>
       <button id="rotate" hidden>Rotate key</button>
@@ -44,7 +39,17 @@
     <p id="pubkey" class="mono"></p>
     <div class="panes">
       <ul id="msgs" class="list-pane"></ul>
-      <article id="msg-view" class="detail-pane"><p class="hint">Select a message.</p></article>
+      <div class="detail-column">
+        <form id="compose-form">
+          <div class="row">
+            <input id="cm-to" type="email" placeholder="to" required>
+            <button type="submit">Send</button>
+          </div>
+          <textarea id="cm-body" placeholder="message" required rows="3"></textarea>
+          <div id="chain"></div>
+        </form>
+        <article id="msg-view" class="detail-pane"><p class="hint">Select a message.</p></article>
+      </div>
     </div>
   </section>
 
