@@ -113,6 +113,27 @@ printf '{"email":"itest-bob@company2.org"}\n' >"$BOB_CFG"
 "$ANK" -config "$BOB_CFG" register itest-bob@company2.org >/dev/null
 check "register alice and bob" "itest-bob@company2.org" "$("$ANK" -config "$BOB_CFG" whoami)"
 
+# KT registration is vouched by Authelia; key lookups stay public.
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/keys -H 'Content-Type: application/json' -d '{"email":"stranger@company1.com","public_key":"x"}')
+check "KT registration requires auth" "^302$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/keys/deadbeef)
+check "KT lookup stays public" "^404$" "$code"
+
+# Every ank route must bounce unauthenticated requests (302 to the portal),
+# except the documented bypass (POST /messages) and the public KT routes.
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/users -H 'Content-Type: application/json' -d '{"email_hash":"deadbeef"}')
+check "unauth POST /users bounced" "^302$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/users/deadbeef)
+check "unauth GET /users bounced" "^302$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/messages/deadbeef)
+check "unauth GET /messages bounced" "^302$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/messages -H 'Content-Type: application/json' -d '{"recipient_hash":"deadbeef","ciphertext":"x"}')
+check "POST /messages bypass reaches server" "^404$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:9443/users/deadbeef)
+check "company2 unauth GET /users bounced" "^302$" "$code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:9443/messages -H 'Content-Type: application/json' -d '{"recipient_hash":"deadbeef","ciphertext":"x"}')
+check "company2 POST /messages bypass reaches server" "^404$" "$code"
+
 "$ANK" -config "$ALICE_CFG" send --to itest-bob@company2.org --message "$MSG_AB" >/dev/null
 out=$("$ANK" -config "$BOB_CFG" read)
 check "alice -> bob delivered and verified" "itest-alice@company1.com (verified): $MSG_AB" "$out"

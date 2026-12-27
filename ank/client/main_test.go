@@ -23,7 +23,7 @@ func TestEncryptDecryptRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plaintext, err := decrypt(privateB64, ciphertext)
+	plaintext, err := decrypt(publicB64, privateB64, ciphertext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,8 +45,18 @@ func TestDecryptWithWrongKeyFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decrypt(base64.StdEncoding.EncodeToString(wrong[:]), ciphertext); err == nil {
+	if _, err := decrypt(base64.StdEncoding.EncodeToString(public[:]), base64.StdEncoding.EncodeToString(wrong[:]), ciphertext); err == nil {
 		t.Fatal("expected decryption failure with wrong key")
+	}
+}
+
+func TestEncryptRejectsLowOrderKey(t *testing.T) {
+	lowOrder := make([]byte, 32)
+	if _, err := encryptTo(base64.StdEncoding.EncodeToString(lowOrder), "hello"); err == nil {
+		t.Fatal("expected error for low-order recipient key")
+	}
+	if _, err := encryptTo(base64.StdEncoding.EncodeToString([]byte{1, 2, 3}), "hello"); err == nil {
+		t.Fatal("expected error for short recipient key")
 	}
 }
 

@@ -121,41 +121,39 @@ func encryptTo(publicKeyB64, plaintext string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(recipient) != 32 {
+		return "", fmt.Errorf("recipient public key must be 32 bytes")
+	}
 	var recipientKey [32]byte
 	copy(recipientKey[:], recipient)
-	ephPublic, ephPrivate, err := box.GenerateKey(rand.Reader)
+	sealed, err := box.SealAnonymous(nil, []byte(plaintext), &recipientKey, rand.Reader)
 	if err != nil {
 		return "", err
 	}
-	var nonce [24]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return "", err
-	}
-	sealed := box.Seal(nil, []byte(plaintext), &nonce, &recipientKey, ephPrivate)
-	out := append(append([]byte{}, ephPublic[:]...), nonce[:]...)
-	out = append(out, sealed...)
-	return base64.StdEncoding.EncodeToString(out), nil
+	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-func decrypt(privateKeyB64, ciphertextB64 string) (string, error) {
+func decrypt(publicKeyB64, privateKeyB64, ciphertextB64 string) (string, error) {
 	private, err := base64.StdEncoding.DecodeString(privateKeyB64)
 	if err != nil {
 		return "", err
 	}
+	public, err := base64.StdEncoding.DecodeString(publicKeyB64)
+	if err != nil {
+		return "", err
+	}
+	if len(private) != 32 || len(public) != 32 {
+		return "", fmt.Errorf("keypair must be 32 bytes each")
+	}
 	var privateKey [32]byte
 	copy(privateKey[:], private)
+	var publicKey [32]byte
+	copy(publicKey[:], public)
 	ciphertext, err := base64.StdEncoding.DecodeString(ciphertextB64)
 	if err != nil {
 		return "", err
 	}
-	if len(ciphertext) < 56 {
-		return "", fmt.Errorf("ciphertext too short")
-	}
-	var ephPublic [32]byte
-	copy(ephPublic[:], ciphertext[:32])
-	var nonce [24]byte
-	copy(nonce[:], ciphertext[32:56])
-	plaintext, ok := box.Open(nil, ciphertext[56:], &nonce, &ephPublic, &privateKey)
+	plaintext, ok := box.OpenAnonymous(nil, ciphertext, &publicKey, &privateKey)
 	if !ok {
 		return "", fmt.Errorf("decryption failed")
 	}
@@ -326,8 +324,11 @@ func cmdRegister(args []string) {
 	}
 	writeFile(configPath, config)
 
-	response, err := apiRequest("POST", kt+"/keys", map[string]string{"email": email, "public_key": publicKeyB64}, "", "")
+	response, err := apiRequest("POST", kt+"/keys", map[string]string{"email": email, "public_key": publicKeyB64}, email, domain)
 	if err != nil {
+		if errors.Is(err, errNotLoggedIn) {
+			fail("KT registration requires login — run: ank login, then re-run: ank register EMAIL")
+		}
 		fail("key transparency unreachable: %v", err)
 	}
 	response.Body.Close()
@@ -452,9 +453,8 @@ func cmdRead(args []string) {
 		fmt.Println("no messages")
 		return
 	}
-	privateKeyB64 := config.PrivateKey
 	for _, m := range selected {
-		plaintext, err := decrypt(privateKeyB64, m.Ciphertext)
+		plaintext, err := decrypt(config.PublicKey, config.PrivateKey, m.Ciphertext)
 		if err != nil {
 			fmt.Printf("[%s] <undecryptable>\n", m.CreatedAt)
 			continue
@@ -467,7 +467,7 @@ func cmdRead(args []string) {
 		status := "unverified"
 		if ktURL, ok := domainEndpoint(domains, ank.DomainOf(env.From), "kt"); ok {
 			if entry, found := lookupKey(ktURL, env.From); found && entry.EmailHash == ank.EmailHash(env.From) && entry.PublicKey == env.SenderPub {
-				if pin := pinnedKTPublicKey(domains, ank.DomainOf(env.From)); pin == "" || verifyKTSignature(pin, entry) {
+				if pin := pinnedKTPublicKey(domains, ank.DomainOf(env.From)); pin != "" && verifyKTSignature(pin, entry) {
 					status = "verified"
 				}
 			}
