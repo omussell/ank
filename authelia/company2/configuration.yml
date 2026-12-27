@@ -34,6 +34,8 @@ access_control:
 
 session:
   secret: '640b22218f92f8aceebd62b04c112d9fec4a0d524b2e7fcb818530d7b840ec39'
+  expiration: 24h
+  inactivity: 1h
   cookies:
     - name: 'authelia_session_c2'
       domain: '127.0.0.1'
