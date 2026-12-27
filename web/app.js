@@ -282,9 +282,9 @@ function closeCompose() {
 
 // renderChain stacks the replied-to message and its ancestors below the
 // draft or message body, walking reply_to links, so it reads as a thread.
-function renderChain(el, m) {
+function renderChain(el, m, includeSelf) {
   const blocks = [];
-  let cur = m;
+  let cur = includeSelf ? m : m.replyTo ? messages.find((x) => x.key === m.replyTo) : null;
   for (let depth = 0; cur && depth < 20; depth++) {
     blocks.push(cur);
     cur = cur.replyTo ? messages.find((x) => x.key === cur.replyTo) : null;
@@ -315,7 +315,7 @@ function prefillCompose(m, reply) {
     $("cm-body").value = "";
     replyTo = m.key;
     $("chain").innerHTML = "";
-    renderChain($("chain"), m);
+    renderChain($("chain"), m, true);
     $("cm-body").focus();
   } else {
     $("cm-to").value = "";
@@ -364,7 +364,7 @@ async function renderDetail() {
   p.className = "body";
   p.textContent = m.body === null ? "(undecryptable)" : m.body;
   v.append(h, p);
-  if (m.replyTo) renderChain(v, m);
+  if (m.replyTo) renderChain(v, m, false);
   if (m.body === null) {
     badge.textContent = "undecryptable";
     badge.classList.add("bad");
