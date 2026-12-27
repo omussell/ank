@@ -13,16 +13,16 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
         rel="stylesheet">
 
-    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798393547"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798393547"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798126532" media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798393547" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798393547"
         media="screen" />
 
     <script>
-        var DOCTAVE_TIMESTAMP = "1798126532";
+        var DOCTAVE_TIMESTAMP = "1798393547";
         var BASE_PATH = "/ank/";
         var color = localStorage.getItem('doctave-color')
 
@@ -96,7 +96,7 @@
 <p>Each domain runs two services:</p>
 <ul>
 <li><strong>ANK server</strong> (sqlite): <code>users(email_hash)</code> and <code>messages(recipient_hash, ciphertext, created_at)</code>. No plaintext emails and no sender identity — only <code>blake3</code> hashes and ciphertext.</li>
-<li><strong>Key transparency (KT) server</strong> (sqlite): a <code>blake3(email) -&gt; public_key</code> directory of X25519 public keys.</li>
+<li><strong>Key transparency (KT) server</strong> (sqlite): a <code>blake3(email) -&gt; public_key</code> directory of X25519 public keys, kept as an append-only log (every publication/revocation is an immutable record) with a signed hash-chain head that independent auditors can verify publicly.</li>
 </ul>
 <p>The client (<code>ank</code> CLI) assumes one user per config file. By default it uses <code>~/.ank/config.json</code> (email address plus key material); a <code>-config PATH</code> flag selects a different config file, which is how multiple clients are run at the same time. Domain endpoints come from <code>~/.ank/domains.json</code>, mapping each domain to its <code>{server, kt}</code> URLs (a stand-in for the target DNS A records).</p>
 <p>All identifiers are <code>blake3(email)</code>. A message is a sealed envelope <code>{from, sender_pub, body}</code>, encrypted to the recipient's KT-published public key with an ephemeral X25519 key (nacl/box). On read, the recipient decrypts and compares the envelope's <code>sender_pub</code> against the sender domain's KT entry, printing <code>(verified)</code> or <code>(unverified)</code>. This proves the key is the one published, not private-key possession — there is no authentication or signing yet.</p>
@@ -124,7 +124,7 @@ ank/bin/ank -config run/bob.json read
 <pre><code>[2026-12-21T16:04:16Z] alice@company1.com (verified): hey bob
 </code></pre>
 <h2 id="authentication">Authentication</h2>
-<p>Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on <code>https://127.0.0.1:8443</code> (company1) and <code>https://127.0.0.1:9443</code> (company2), portals on <code>:9091</code>/<code>:9092</code>. Test users all share the password <code>ank-test-password</code> (alice/eve on company1, bob on company2). The CLI logs in with <code>ank login</code> and talks to the protected ports; inbound <code>POST /messages</code> and the KT routes stay open, and the integration test runs through the same proxy path. Users on the same server cannot read each other's mailboxes: the ANK server scopes <code>GET /messages/{hash}</code> to the authenticated <code>Remote-Email</code> identity. See <a href="https://omussell.github.io/ank/authentication/">Authentication</a> for the full setup.</p>
+<p>Each company also runs its own Authelia + NGINX stack: NGINX forward-authenticates every request to that company's ANK server against its own Authelia instance (separate users, sessions, and groups per company). Protected apps listen on <code>https://127.0.0.1:8443</code> (company1) and <code>https://127.0.0.1:9443</code> (company2), portals on <code>:9091</code>/<code>:9092</code>. Test users all share the password <code>ank-test-password</code> (alice/eve on company1, bob on company2). The CLI logs in with <code>ank login</code> (password + TOTP second factor) and talks to the protected ports; inbound <code>POST /messages</code> and the KT routes stay open, and the integration test runs through the same proxy path. Users on the same server cannot read each other's mailboxes: the ANK server scopes <code>GET /messages/{hash}</code> to the authenticated <code>Remote-Email</code> identity. See <a href="https://omussell.github.io/ank/authentication/">Authentication</a> for the full setup.</p>
 <h2 id="building">Building</h2>
 <ul>
 <li>Go binaries (1.26+): <code>cd ank &amp;&amp; go build ./...</code> — entry points are <code>./client</code>, <code>./server</code>, <code>./key_transparency</code>.</li>
@@ -134,7 +134,7 @@ ank/bin/ank -config run/bob.json read
 <h2 id="tests">Tests</h2>
 <ul>
 <li>Unit: <code>cd ank &amp;&amp; go test ./...</code> (also <code>go vet ./...</code>).</li>
-<li>Integration: with the stack running (<code>podman-compose up -d</code>) and <code>mkcert -install</code> done, run <code>./integration-test.sh</code> — it logs in through the Authelia-protected proxy on both domains, sends in both directions, and checks delivery with <code>(verified)</code> plus rejection of unregistered recipients.</li>
+<li>Integration: with the stack running (<code>podman-compose up -d</code>) and <code>mkcert -install</code> done, run <code>./integration-test.sh</code> — it enrolls TOTP for its test identities, logs in through the Authelia-protected proxy (password + second factor) on both domains, sends in both directions, and checks delivery with <code>(verified)</code> plus rejection of unregistered recipients.</li>
 </ul>
 <h2 id="documentation">Documentation</h2>
 <p><a href="https://omussell.github.io/ank">https://omussell.github.io/ank</a></p>
@@ -186,11 +186,11 @@ ank/bin/ank -config run/bob.json read
             </div>
         </div>
     </div>
-    <script type="text/javascript" src="/ank/assets/katex.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/prism.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798393547"></script>
 
     <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
 

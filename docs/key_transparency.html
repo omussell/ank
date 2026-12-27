@@ -13,16 +13,16 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
         rel="stylesheet">
 
-    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798393547"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798393547"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798126532" media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798393547" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798393547"
         media="screen" />
 
     <script>
-        var DOCTAVE_TIMESTAMP = "1798126532";
+        var DOCTAVE_TIMESTAMP = "1798393547";
         var BASE_PATH = "/ank/";
         var color = localStorage.getItem('doctave-color')
 
@@ -89,7 +89,7 @@
             </div>
             <div class='doctave-content'>
                 <h1 id="key-transparency-(kt)-server">Key transparency (KT) server</h1>
-<p>A directory of <code>blake3(email)</code> -&gt; X25519 public keys, so senders can find recipients' keys without learning anything else about users. Every entry is signed by the KT server's ed25519 signing key.</p>
+<p>A directory of <code>blake3(email)</code> -&gt; X25519 public keys, so senders can find recipients' keys without learning anything else about users. The directory is an <strong>append-only, publicly auditable log</strong>: every key publication and revocation is an immutable record, and the KT attests a running hash chain with its ed25519 signing key.</p>
 <h2 id="running">Running</h2>
 <pre><code class="language-bash">cd ank &amp;&amp; go build -o bin/ank-kt ./key_transparency
 bin/ank-kt [PORT]
@@ -100,22 +100,51 @@ bin/ank-kt [PORT]
 <li><code>ANK_DB</code>: sqlite path (default <code>kt.db</code>)</li>
 </ul>
 <p>The ed25519 signing key is generated on first start and persisted in the <code>signing_key</code> table, so pins stay stable across restarts.</p>
+<h2 id="key-history-log">Key history log</h2>
+<p>Records live in <code>key_history(seq, email_hash, public_key, issued_at, type, signature)</code> where <code>type</code> is <code>key</code> or <code>revoke</code>. Nothing is ever updated or deleted: registration and rotation append a <code>key</code> record, revocation appends a <code>revoke</code> record. The &quot;current&quot; key for a digest is the latest <code>key</code> record, and it is revoked iff a later <code>revoke</code> record exists (so re-registering after a revocation un-revokes it).</p>
+<p>The KT also maintains a signed head in <code>log_head</code>, extending a hash chain:</p>
+<pre><code>head_0 = SHA256(&quot;ank-kt-log-genesis-v1&quot;)
+head_n = SHA256(head_{n-1} || json({&quot;seq&quot;,&quot;email_hash&quot;,&quot;public_key&quot;,&quot;issued_at&quot;,&quot;type&quot;}))
+</code></pre>
+<p><code>head_n</code> is signed as <code>ed25519.Sign(json({&quot;seq&quot;: n, &quot;head&quot;: head_n}))</code>. An independent auditor can fetch <code>GET /keys/log</code>, recompute the chain from the served records, and verify it matches the signed head from <code>GET /keys/head</code> — detecting any silent rewrite or rollback of history. Each record's own <code>signature</code> covers the <code>ank.KeyStatement</code> JSON (<code>key</code> records) or the same statement with an empty public key (<code>revoke</code> records).</p>
+<blockquote>
+<p>Note: the prototype does not migrate pre-log registrations. A KT database created before the append-only log existed keeps its old <code>keys</code> table but starts a fresh, empty <code>key_history</code>; prior registrations are simply abandoned and must be re-published.</p>
+</blockquote>
 <h2 id="endpoints">Endpoints</h2>
 <h3 id="post-/keys"><code>POST /keys</code></h3>
-<p>Publish (or replace) a user's public key.</p>
+<p>Start publishing a user's public key (proof-of-possession step 1 of 2).</p>
 <pre><code class="language-json">{&quot;email&quot;: &quot;alice@example.com&quot;, &quot;public_key&quot;: &quot;&lt;base64 X25519&gt;&quot;}
 </code></pre>
-<p>The server hashes the email, signs a statement, and stores it. Re-registering overwrites the previous key. Returns <code>200</code> with <code>{&quot;status&quot;: &quot;registered&quot;, &quot;email_hash&quot;: ...}</code>.</p>
+<p>Returns a 32-byte challenge HPKE-sealed to the claimed key. Nothing is stored until <code>POST /keys/confirm</code>.</p>
+<h3 id="post-/keys/confirm"><code>POST /keys/confirm</code></h3>
+<p>Proof-of-possession step 2: presents the decrypted challenge, which appends a <code>key</code> record to the log. Returns <code>200</code> with <code>{&quot;status&quot;: &quot;registered&quot;, &quot;email_hash&quot;: ..., &quot;seq&quot;: ...}</code>.</p>
+<h3 id="post-/keys/revoke"><code>POST /keys/revoke</code></h3>
+<p>Appends a <code>revoke</code> record for the caller's own key. Returns <code>200</code> with <code>{&quot;status&quot;: &quot;revoked&quot;, &quot;seq&quot;: ...}</code>, or <code>404</code> if the digest has never published a key.</p>
 <h3 id="get-/keys/{digest}"><code>GET /keys/{digest}</code></h3>
-<p>Look up a key by email hash:</p>
-<pre><code class="language-json">{&quot;email_hash&quot;: &quot;...&quot;, &quot;public_key&quot;: &quot;...&quot;, &quot;signature&quot;: &quot;...&quot;, &quot;issued_at&quot;: &quot;...&quot;}
+<p>Look up the current key by email hash:</p>
+<pre><code class="language-json">{&quot;email_hash&quot;: &quot;...&quot;, &quot;public_key&quot;: &quot;...&quot;, &quot;signature&quot;: &quot;...&quot;, &quot;issued_at&quot;: &quot;...&quot;, &quot;revoked_at&quot;: &quot;...&quot;}
 </code></pre>
-<p><code>404</code> if unknown. The signature covers the JSON of <code>{&quot;email_hash&quot;, &quot;public_key&quot;, &quot;issued_at&quot;}</code> (field order as in <code>ank.KeyStatement</code>), base64-encoded, verified with the server's ed25519 key.</p>
+<p><code>404</code> if the digest has no key record. <code>revoked_at</code> is non-empty when a later revocation exists. The signature covers the JSON of <code>{&quot;email_hash&quot;, &quot;public_key&quot;, &quot;issued_at&quot;}</code> (field order as in <code>ank.KeyStatement</code>), base64-encoded, verified with the server's ed25519 key.</p>
+<h3 id="get-/keys/head"><code>GET /keys/head</code></h3>
+<p>The current signed log head — public, for auditors:</p>
+<pre><code class="language-json">{&quot;seq&quot;: 12, &quot;head&quot;: &quot;&lt;hex sha256&gt;&quot;, &quot;signature&quot;: &quot;&lt;base64 ed25519&gt;&quot;}
+</code></pre>
+<p>Before any record exists, returns the genesis head with <code>seq: 0</code>.</p>
+<h3 id="get-/keys/log"><code>GET /keys/log</code></h3>
+<p>The whole append-only log in sequence order. Optional <code>?from=N</code> returns records with <code>seq &gt;= N</code> (for incremental audit):</p>
+<pre><code class="language-json">{&quot;entries&quot;: [{&quot;seq&quot;: 1, &quot;email_hash&quot;: &quot;...&quot;, &quot;public_key&quot;: &quot;...&quot;, &quot;issued_at&quot;: &quot;...&quot;, &quot;type&quot;: &quot;key&quot;, &quot;signature&quot;: &quot;...&quot;}]}
+</code></pre>
+<h3 id="get-/keys/{digest}/history"><code>GET /keys/{digest}/history</code></h3>
+<p>A single user's full key history (all <code>key</code> and <code>revoke</code> records), <code>404</code> if unknown:</p>
+<pre><code class="language-json">{&quot;email_hash&quot;: &quot;...&quot;, &quot;entries&quot;: [ ... ]}
+</code></pre>
 <h3 id="get-/key"><code>GET /key</code></h3>
 <p>Returns the server's own signing public key (base64 ed25519):</p>
 <pre><code class="language-json">{&quot;public_key&quot;: &quot;...&quot;}
 </code></pre>
 <p>This is the value clients pin as <code>kt_public_key</code> in their <code>domains.json</code> to verify KT responses out-of-band.</p>
+<h2 id="public-access">Public access</h2>
+<p><code>GET /keys/{digest}</code>, <code>GET /keys/head</code>, <code>GET /keys/log</code>, <code>GET /keys/{digest}/history</code>, and <code>GET /key</code> are public (NGINX serves them without Authelia). The write endpoints (<code>POST /keys</code>, <code>/keys/confirm</code>, <code>/keys/revoke</code>) require an authenticated identity. Note that the log is publicly enumerable: anyone can download all records, and since <code>blake3(email)</code> is unsalted they can dictionary-check which addresses exist and when each rotated (see the security review's blake3 finding).</p>
             </div>
             <div class='sidebar-right'>
                 <div class='page-nav' id='page-nav'>
@@ -128,16 +157,37 @@ bin/ank-kt [PORT]
                             <a href='#running'>Running</a>
                         </li>
                         <li class='page-nav-level-2'>
+                            <a href='#key-history-log'>Key history log</a>
+                        </li>
+                        <li class='page-nav-level-2'>
                             <a href='#endpoints'>Endpoints</a>
                         </li>
                         <li class='page-nav-level-3'>
                             <a href='#post-/keys'>POST /keys</a>
                         </li>
                         <li class='page-nav-level-3'>
+                            <a href='#post-/keys/confirm'>POST /keys/confirm</a>
+                        </li>
+                        <li class='page-nav-level-3'>
+                            <a href='#post-/keys/revoke'>POST /keys/revoke</a>
+                        </li>
+                        <li class='page-nav-level-3'>
                             <a href='#get-/keys/{digest}'>GET /keys/{digest}</a>
                         </li>
                         <li class='page-nav-level-3'>
+                            <a href='#get-/keys/head'>GET /keys/head</a>
+                        </li>
+                        <li class='page-nav-level-3'>
+                            <a href='#get-/keys/log'>GET /keys/log</a>
+                        </li>
+                        <li class='page-nav-level-3'>
+                            <a href='#get-/keys/{digest}/history'>GET /keys/{digest}/history</a>
+                        </li>
+                        <li class='page-nav-level-3'>
                             <a href='#get-/key'>GET /key</a>
+                        </li>
+                        <li class='page-nav-level-2'>
+                            <a href='#public-access'>Public access</a>
                         </li>
                     </ul>
                 </div>
@@ -158,11 +208,11 @@ bin/ank-kt [PORT]
             </div>
         </div>
     </div>
-    <script type="text/javascript" src="/ank/assets/katex.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/prism.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798393547"></script>
 
     <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
 

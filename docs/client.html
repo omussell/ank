@@ -13,16 +13,16 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
         rel="stylesheet">
 
-    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798393547"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798393547"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798126532" media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798393547" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798393547"
         media="screen" />
 
     <script>
-        var DOCTAVE_TIMESTAMP = "1798126532";
+        var DOCTAVE_TIMESTAMP = "1798393547";
         var BASE_PATH = "/ank/";
         var color = localStorage.getItem('doctave-color')
 
@@ -108,17 +108,19 @@
 </code></pre>
 <ul>
 <li><code>register EMAIL</code> — generate a keypair if needed, write the config, publish the key to the domain's KT server, and register with the ANK server.</li>
-<li><code>login</code> — authenticate against the company's Authelia portal (username from the config email, prompted when there is none, or passed with <code>--username</code>/<code>--password</code> for non-interactive use) and store the session cookie at <code>~/.ank/sessions/&lt;domain&gt;/&lt;username&gt;.json</code>. Needed to read or send through the protected ports; the cookie is attached automatically afterwards. See <a href="https://omussell.github.io/ank/authentication/">Authentication</a>.</li>
+<li><code>login</code> — authenticate against the company's Authelia portal (username from the config email, prompted when there is none, or passed with <code>--username</code>/<code>--password</code> for non-interactive use) and store the session cookie at <code>~/.ank/sessions/&lt;domain&gt;/&lt;username&gt;.json</code>. Completes the TOTP second factor when the account has one enrolled (<code>--totp CODE</code> or prompt). Needed to read or send through the protected ports; the cookie is attached automatically afterwards. See <a href="https://omussell.github.io/ank/authentication/">Authentication</a>.</li>
+<li><code>enroll-totp</code> / <code>enroll-verify</code> — enroll a TOTP second factor: generates the secret server-side (after an identity-code challenge), prints it for your authenticator, then confirms with a generated code. See <a href="https://omussell.github.io/ank/authentication/#second-factor-totp">Authentication</a>.</li>
 <li><code>send --to EMAIL --message MSG</code> — look up the recipient's key on their KT server, seal the envelope, and post the ciphertext to their ANK server. Fails if the recipient has no published key.</li>
 <li><code>read [-range START,END]</code> — fetch and decrypt messages. Default shows only the latest; <code>-range</code> filters by inclusive ISO days (e.g. <code>2026-12-20,2026-12-21</code>). Prints <code>[timestamp] sender (verified|unverified): body</code>.</li>
 <li><code>whoami</code> — print the configured email.</li>
 </ul>
 <h2 id="authentication">Authentication</h2>
 <p>The company's ANK server sits behind NGINX + <a href="https://www.authelia.com/">Authelia</a>: requests to the protected ports (<code>https://127.0.0.1:8443</code> / <code>:9443</code>) are forward-authenticated, and the CLI obtains a session cookie with:</p>
-<pre><code class="language-bash">ank login    # prompts for Username if the config has no email, then password
+<pre><code class="language-bash">ank login    # prompts for Username if the config has no email, then password, then TOTP code if enrolled
 ank login --username alice --password ...   # non-interactive equivalent
+ank login --username alice --password ... --totp 123456   # with the second-factor code
 </code></pre>
-<p>The cookie is stored per company and user at <code>~/.ank/sessions/&lt;domain&gt;/&lt;username&gt;.json</code> and attached automatically to later requests. A missing/expired session shows as &quot;not authenticated — run: ank login&quot;; a <code>403</code> from Authelia (user not in the company's group) or from the ANK server (reading another user's mailbox) shows as &quot;access denied by authorization policy&quot;. The integration test exercises this whole path (temporary Authelia accounts plus the <code>--username</code>/<code>--password</code> flags); direct-port usage skips login — the ANK server accepts a <code>Remote-Email</code> identity header there. Full setup: <a href="https://omussell.github.io/ank/authentication/">Authentication</a>.</p>
+<p>The cookie is stored per company and user at <code>~/.ank/sessions/&lt;domain&gt;/&lt;username&gt;.json</code> and attached automatically to later requests. A missing/expired session shows as &quot;not authenticated — run: ank login&quot;; a <code>403</code> from Authelia (user not in the company's group) or from the ANK server (reading another user's mailbox) shows as &quot;access denied by authorization policy&quot;. The integration test exercises this whole path (temporary Authelia accounts, programmatic TOTP enrollment, plus the <code>--username</code>/<code>--password</code>/<code>--totp</code> flags); direct-port usage skips login — the ANK server accepts a <code>Remote-Email</code> identity header there. Full setup: <a href="https://omussell.github.io/ank/authentication/">Authentication</a>.</p>
 <h2 id="how-a-message-is-protected">How a message is protected</h2>
 <p>The sender wraps <code>{from, sender_pub, body}</code> in a sealed envelope (nacl/box) using an ephemeral X25519 key and the recipient's published key. On read, the recipient decrypts, looks up the sender's key on the sender's KT server, and compares it with the envelope's <code>sender_pub</code>.</p>
 <p>This proves the sender's key is the one published by their domain — it does not prove private-key possession; there is no authentication or message signing yet.</p>
@@ -161,11 +163,11 @@ ank login --username alice --password ...   # non-interactive equivalent
             </div>
         </div>
     </div>
-    <script type="text/javascript" src="/ank/assets/katex.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/prism.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798393547"></script>
 
     <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
 

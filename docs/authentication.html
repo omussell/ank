@@ -13,16 +13,16 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Sans+Pro:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&display=swap"
         rel="stylesheet">
 
-    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/normalize.css?v=1798393547"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/doctave-style.css?v=1798393547"
         media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798126532" media="screen" />
-    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798126532"
+    <link rel="stylesheet" type="text/css" href="/ank/assets/katex.css?v=1798393547" media="screen" />
+    <link rel="stylesheet" type="text/css" href="/ank/assets/prism-ghcolors.css?v=1798393547"
         media="screen" />
 
     <script>
-        var DOCTAVE_TIMESTAMP = "1798126532";
+        var DOCTAVE_TIMESTAMP = "1798393547";
         var BASE_PATH = "/ank/";
         var color = localStorage.getItem('doctave-color')
 
@@ -156,7 +156,7 @@
 </tr>
 </tbody>
 </table>
-<p>Access control defaults to deny. Each company has two rules on the <code>127.0.0.1</code> cookie domain: a <code>bypass</code> for <code>POST /messages</code> (open inbound delivery) and a <code>one_factor</code> rule for the company's users group covering everything else. The two Authelia instances are fully separate: accounts, sessions (distinct cookie names <code>authelia_session_c1</code> / <code>authelia_session_c2</code>), and groups do not cross companies.</p>
+<p>Access control defaults to deny. Each company has two rules on the <code>127.0.0.1</code> cookie domain: a <code>bypass</code> for <code>POST /messages</code> (open inbound delivery) and a <code>two_factor</code> rule for the company's users group covering everything else — every protected route requires password plus a second factor (TOTP, enabled by default). The two Authelia instances are fully separate: accounts, sessions (distinct cookie names <code>authelia_session_c1</code> / <code>authelia_session_c2</code>), and groups do not cross companies.</p>
 <h2 id="flow">Flow</h2>
 <ol>
 <li>Unauthenticated request to the protected port → <code>302</code> to the Authelia portal with an <code>rd</code> return URL.</li>
@@ -182,13 +182,24 @@ ank login                              # prompts for Username when no config ema
 ank login --username alice --password ank-test-password   # non-interactive
 ank -config ~/.ank/config.json read    # cookie attached automatically
 </code></pre>
-<p>Sessions live in <code>~/.ank/sessions/&lt;domain&gt;/&lt;username&gt;.json</code>. <code>~/.ank/domains.json</code> points each domain at the protected app (<code>server</code>: <code>https://127.0.0.1:8443</code> / <code>:9443</code>), the Authelia portal (<code>authelia</code>), and the public KT (<code>kt</code>). The CLI never implements MFA itself: if an account enrolls a second factor, Authelia's response is surfaced and the portal handles the rest. Redirects are not followed — a <code>302</code>/<code>401</code> becomes &quot;not authenticated — run: ank login&quot;, <code>403</code> becomes &quot;access denied by authorization policy&quot;.</p>
+<p>Sessions live in <code>~/.ank/sessions/&lt;domain&gt;/&lt;username&gt;.json</code>. <code>~/.ank/domains.json</code> points each domain at the protected app (<code>server</code>: <code>https://127.0.0.1:8443</code> / <code>:9443</code>), the Authelia portal (<code>authelia</code>), and the public KT (<code>kt</code>). Redirects are not followed — a <code>302</code>/<code>401</code> becomes &quot;not authenticated — run: ank login&quot;, <code>403</code> becomes &quot;access denied by authorization policy&quot;.</p>
+<h3 id="second-factor-(totp)">Second factor (TOTP)</h3>
+<p>The access policy is <code>two_factor</code>, so accounts with TOTP enrolled must complete the second factor; the CLI does this itself after the password step (it probes <code>GET /api/secondfactor/totp</code> and, when enrolled, submits a code via <code>POST /api/secondfactor/totp</code>):</p>
+<pre><code class="language-bash">ank login --username alice --password ank-test-password            # prompts for the TOTP code
+ank login --username alice --password ank-test-password --totp 123456   # non-interactive
+</code></pre>
+<p>Enrollment happens at the portal (QR code) or from the CLI. Authelia requires an <em>elevated</em> session for enrollment, which itself needs a one-time code delivered to the user's identity channel (in this stack, the filesystem notifier writes it to <code>authelia/&lt;company&gt;/data/notification.txt</code>):</p>
+<pre><code class="language-bash">ank enroll-totp --username alice            # prints base32 secret + otpauth URL; prompts for the identity code
+ank enroll-totp --otc CODE                  # identity code from the email/notification
+ank enroll-verify --code 123456             # confirms the pending registration with an authenticator code
+</code></pre>
+<p>Codes rotate every 30s and cannot be reused (Authelia's reuse policy), so the integration test computes them with the <code>ank/bin/totp</code> helper (<code>cd ank &amp;&amp; go build -o bin/totp ./cmd/totp</code>, stdlib-only RFC 6238) — the registration code is burned, and login uses the next step's code. Accounts without any second factor enrolled cannot pass the <code>two_factor</code> policy; enroll before first login (the portal forces the flow interactively).</p>
 <h2 id="tls-and-local-state">TLS and local state</h2>
 <ul>
 <li>Certificates are generated with <a href="https://mkcert.dev/">mkcert</a> for <code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code> into <code>certs/</code> (gitignored) and used by both NGINX and Authelia (<code>server.tls</code>). Run <code>mkcert -install</code> once so browsers trust the local CA.</li>
 <li>Authelia state (SQLite database, notification file) lives in <code>authelia/&lt;company&gt;/data/</code> (gitignored). Sessions are in-memory; restarting Authelia logs everyone out.</li>
 <li>All secrets in <code>authelia/&lt;company&gt;/configuration.yml</code> (session, JWT, storage encryption) are throwaway dev values.</li>
-<li>The ANK CLI authenticates via <code>ank login</code> (above); the integration test exercises the full proxy path: it creates temporary Authelia accounts for its <code>itest-*</code> identities, logs in non-interactively (<code>--username</code>/<code>--password</code>), and removes the accounts afterwards. It requires <code>mkcert -install</code>, since the CLI verifies the proxy certificate.</li>
+<li>The ANK CLI authenticates via <code>ank login</code> (above); the integration test exercises the full proxy path: it creates temporary Authelia accounts for its <code>itest-*</code> identities, enrolls their TOTP through the API (identity code read from the notifier file), logs in non-interactively (<code>--username</code>/<code>--password</code>/<code>--totp</code>), and removes the accounts afterwards. It requires <code>mkcert -install</code>, since the CLI verifies the proxy certificate.</li>
 </ul>
             </div>
             <div class='sidebar-right'>
@@ -213,6 +224,9 @@ ank -config ~/.ank/config.json read    # cookie attached automatically
                         <li class='page-nav-level-3'>
                             <a href='#cli-login'>CLI login</a>
                         </li>
+                        <li class='page-nav-level-3'>
+                            <a href='#second-factor-(totp)'>Second factor (TOTP)</a>
+                        </li>
                         <li class='page-nav-level-2'>
                             <a href='#tls-and-local-state'>TLS and local state</a>
                         </li>
@@ -235,11 +249,11 @@ ank -config ~/.ank/config.json read    # cookie attached automatically
             </div>
         </div>
     </div>
-    <script type="text/javascript" src="/ank/assets/katex.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/prism.js?v=1798126532"></script>
-    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798126532"></script>
+    <script type="text/javascript" src="/ank/assets/katex.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/mermaid.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/elasticlunr.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/prism.js?v=1798393547"></script>
+    <script type="text/javascript" src="/ank/assets/doctave-app.js?v=1798393547"></script>
 
     <script type='text/javascript' src="/ank/assets/livereload.js?port=35729" async="" defer=""></script>
 
