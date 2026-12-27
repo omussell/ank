@@ -89,6 +89,8 @@ async function doLogin(email, password, totp) {
 
 async function enterApp(email) {
   session = { email, cfg: loadCfg(email) };
+  await refreshInbox();
+  localStorage.setItem("ank:last-email", email);
   $("login").hidden = true;
   $("app").hidden = false;
   $("logout").hidden = false;
@@ -99,11 +101,6 @@ async function enterApp(email) {
     $("portal-link").hidden = false;
   }
   renderIdentity();
-  try {
-    await refreshInbox();
-  } catch (e) {
-    status(e.message, true);
-  }
 }
 
 function renderIdentity() {
@@ -219,7 +216,7 @@ async function refreshInbox() {
     ul.innerHTML = "<li>no messages</li>";
     return;
   }
-  for (const m of rows) {
+  for (const m of rows.reverse()) {
     const li = document.createElement("li");
     try {
       const env = JSON.parse(decryptWithKeyring(m.ciphertext, hash));
@@ -250,6 +247,16 @@ window.addEventListener("DOMContentLoaded", async () => {
   } catch (e) {
     status("failed to load crypto module: " + e.message, true);
     return;
+  }
+
+  const last = localStorage.getItem("ank:last-email");
+  if (last) {
+    try {
+      await enterApp(last);
+    } catch (e) {
+      if (/not logged in/.test(e.message)) localStorage.removeItem("ank:last-email");
+      status(e.message, true);
+    }
   }
 
   $("login-form").addEventListener("submit", async (ev) => {
@@ -305,6 +312,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
 
   $("logout").addEventListener("click", async () => {
+    localStorage.removeItem("ank:last-email");
     try {
       await fetch("/authelia/api/logout", { redirect: "manual" });
     } catch {}
