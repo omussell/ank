@@ -1,6 +1,6 @@
 # Security & Privacy Review
 
-Review of the current implementation (client, server, KT, nginx/Authelia stack), roughly by severity. Statuses updated after the hardening pass: KT registration vouched by Authelia and gated by proof-of-possession, client crypto hardened (fail-closed pin, low-order rejection), manual key revocation added. Accepted items record their rationale.
+Review of the current implementation (client, server, KT, nginx/Authelia stack), roughly by severity. Statuses updated after the hardening pass: KT registration vouched by Authelia and gated by proof-of-possession, client crypto hardened (fail-closed pin, low-order rejection), manual key revocation added. Every finding now carries a status; accepted/deferred items record their rationale.
 
 ## High
 
@@ -24,6 +24,8 @@ Review of the current implementation (client, server, KT, nginx/Authelia stack),
 
 5. **No forward secrecy** — every message's shared secret derives from Bob's long-term key; leak it once, all past mail decrypts. (Alice's ephemeral side is fine; Bob's isn't.)
 
+   **Status: accepted — ratcheting rejected for the prototype.** Message keys are one-shot HPKE derives from the recipient's long-term key; adding per-message ratchets would complicate the key model (state sync, multi-device, skipped messages) for no gain in this threat model. Mitigations in place: `ank rotate` limits the exposure window to the time between rotations, and the keyring keeps old keys so rotation doesn't break delivery. Long-term key compromise is the accepted residual.
+
 6. **Secrets at rest are plaintext** — `~/.ank/config.json` (private key) and session cookies are 0644 JSON; `--password` on the CLI leaks via process list/history. Encrypt at rest / restrict perms / prompt-only password.
 
    **Status: accepted for the testing phase.** Plaintext on disk is only while running tests/development; production runs on hardened servers (SELinux / strict container policies) where local-file access is out of scope, same rationale as #2.
@@ -40,11 +42,15 @@ Review of the current implementation (client, server, KT, nginx/Authelia stack),
 
 9. KT access metadata (who looks up whom, when) and public directory existence leakage.
 
+   **Status: accepted.** The KT is a public directory (like DNS): existence and point-lookup access are the service, not a leak, and the server is stateless so it records no access metadata beyond what any web server logs. Hiding *which* addresses exist would break sender-side routing (#4).
+
 10. `box.Seal` panics on low-order points (client/main.go:134) — a malicious KT entry crashes the sender; validate instead.
 
     **Status: fixed.** Message crypto now uses `crypto/hpke` (DHKEM-X25519), which rejects low-order/invalid recipient keys with an error instead of panicking; 32-byte key-length checks added.
 
 11. No dedup/ack — server can drop, duplicate, or reorder messages (inherent to store-and-forward, but worth documenting).
+
+    **Status: accepted — inherent.** Store-and-forward with an open inbound path (#3) has no delivery guarantees by design; the server is a dumb queue. Clients must tolerate duplicates/reordering (messages are self-describing and order-independent), and reliability is delegated to upstream infrastructure, consistent with #2/#3.
 
 ## What's solid
 
