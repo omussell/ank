@@ -80,6 +80,10 @@ Each nginx also serves a browser client at `https://127.0.0.1:8443/app/` (compan
 
 <https://omussell.github.io/ank>
 
+## Running opencode in an OpenShell sandbox
+
+This repo can be worked on with [opencode](https://opencode.ai) inside an [OpenShell](https://docs.nvidia.com/openshell/latest/) sandbox: the gateway (Podman driver) runs opencode as a rootless container with default-deny egress. Attach the providers you need (one for opencode's inference endpoint, one for GitHub clones), and add narrow `network_policies` rules for any other host the agent must reach. See the OpenShell docs for creating sandboxes, live policy updates, and logs.
+
 
 ## License
 
