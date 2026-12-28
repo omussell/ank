@@ -84,7 +84,3 @@ Each nginx also serves a browser client at `https://127.0.0.1:8443/app/` (compan
 ## License
 
 Unlicense
-
-## OpenShell
-
-This project works with OpenShell.
