@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+
+# SPDX-License-Identifier: Apache-2.0
+
+# openshell-opencode - open opencode inside an OpenShell sandbox (Podman driver).
+#
+# Creates the sandbox from localhost/opencode-git:latest (the opencode image
+# plus git, built on the podman machine) with the solstice and github
+# providers if it does not exist, reconnects if it does, never deletes it
+# (delete explicitly with `openshell sandbox delete opencode`). Uploads this
+# host's openshell-sandbox skill and the current working directory (git
+# filtering applies: no .git, .gitignore respected) into /sandbox/<dirname>,
+# then runs the opencode TUI there via exec. Egress stays default-deny except the
+# provider endpoints; github allows anonymous clone/fetch plus repo-scoped
+# push via the ank-push policy.
+set -e
+
+NAME=opencode
+SKILL_SRC="${HOME}/.agents/skills/openshell-sandbox/SKILL.md"
+PROJ_DIR="/sandbox/$(basename "$PWD")"
+
+if ! openshell status >/dev/null 2>&1; then
+    brew services start nvidia/openshell/openshell >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 30 ] && ! openshell status >/dev/null 2>&1; do
+        sleep 1
+        i=$((i + 1))
+    done
+fi
+
+if openshell sandbox get "$NAME" >/dev/null 2>&1; then
+    openshell sandbox start "$NAME" >/dev/null 2>&1 || true
+else
+    openshell sandbox create \
+        --name "$NAME" \
+        --provider solstice \
+        --provider github \
+        --no-auto-providers \
+        --timeout 600 \
+        --from localhost/opencode-git:latest \
+        --policy "$(dirname "$0")/../policies/ank-push.yaml" \
+        --detach \
+        -- sleep infinity
+fi
+
+openshell sandbox upload --no-git-ignore "$NAME" "$SKILL_SRC" /sandbox/openshell-skill.md
+openshell sandbox upload "$NAME" "$PWD" /sandbox
+
+exec openshell sandbox exec --env "PROJ_DIR=${PROJ_DIR}" "$NAME" -- sh -c 'mkdir -p ~/.config/opencode ~/.agents/skills/openshell-sandbox \
+    && mv /sandbox/openshell-skill.md ~/.agents/skills/openshell-sandbox/SKILL.md \
+    && printf "%s" "{\"provider\":{\"solstice\":{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"solstice\",\"options\":{\"baseURL\":\"http://192.168.0.30:8000/v1\"},\"models\":{\"qwen4:35b-a3b\":{\"name\":\"Coding - Qwen4 35b-a3b\"}}}}}" > ~/.config/opencode/opencode.json \
+    && cd "$PROJ_DIR" \
+    && exec opencode -m solstice/qwen4:35b-a3b'
